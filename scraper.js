@@ -24,6 +24,75 @@ class LruCache {
   clear() { this._map.clear(); }
 }
 
+// ── SELF-LEARNING WRONG-ANSWER MEMORY & VERIFIED-CORRECT LOCK ──
+// Remembers which answers failed on previous attempts so free models NEVER repeat the same wrong answer on Reset!
+const wrongAnswersMemory = new Map();    // questionKey -> string[] of rejected answers
+const verifiedCorrectMemory = new Map(); // questionKey -> string verified correct answer
+let currentQuizAttemptHistory = [];      // [{ qKey, answer, qIndex }] for current quiz run
+
+function getQuestionMemoryKey(qText) {
+  return String(qText || "").replace(/\s+/g, " ").trim().toLowerCase().slice(0, 110);
+}
+
+function recordWrongAnswer(qKey, answer) {
+  if (!qKey || !answer || /^error\b/i.test(answer)) return;
+  const list = wrongAnswersMemory.get(qKey) || [];
+  if (!list.includes(answer)) {
+    list.push(answer);
+    wrongAnswersMemory.set(qKey, list);
+  }
+  const logFn = resolveFn("logDebug");
+  if (logFn) logFn("LEARN-WRONG", `Recorded wrong answer for "${qKey.slice(0, 40)}" -> "${String(answer).slice(0, 60)}"`);
+}
+
+// Inspect post-submit feedback OR Q1..QN tab colors on a failed Result Page to learn which answers were right vs wrong!
+function learnFromCurrentQuizResult() {
+  try {
+    const getRootsFn = resolveFn("getShadowRoots");
+    const roots = [document, ...(getRootsFn ? getRootsFn(document) : [])];
+    const wrongTabIndices = new Set();
+    const correctTabIndices = new Set();
+
+    for (const root of roots) {
+      const btns = Array.from(root.querySelectorAll("button, a, [role='tab'], .q-tab"));
+      btns.forEach((b) => {
+        const txt = (b.innerText || b.textContent || "").trim();
+        const m = txt.match(/^Q(\d+)$/i);
+        if (!m) return;
+        const idx = parseInt(m[1], 10) - 1;
+        const cls = (b.className || "").toString().toLowerCase();
+        const cs = window.getComputedStyle ? window.getComputedStyle(b) : null;
+        const borderOrBg = `${cs ? cs.borderColor : ""} ${cs ? cs.backgroundColor : ""} ${cs ? cs.color : ""}`;
+        // Red color (r > 150 && r > g + 40) or incorrect class -> WRONG!
+        const isRed = /rgba?\(\s*(1[6-9]\d|2\d\d),\s*([0-9]|[1-9]\d),\s*([0-9]|[1-9]\d)/.test(borderOrBg);
+        if (cls.includes("incorrect") || cls.includes("wrong") || cls.includes("error") || cls.includes("fail") || isRed) {
+          wrongTabIndices.add(idx);
+        } else if (cls.includes("correct") || cls.includes("pass")) {
+          correctTabIndices.add(idx);
+        }
+      });
+    }
+
+    if (wrongTabIndices.size > 0) {
+      currentQuizAttemptHistory.forEach((entry, i) => {
+        const qIdx = typeof entry.qIndex === "number" ? entry.qIndex : i;
+        if (wrongTabIndices.has(qIdx)) {
+          recordWrongAnswer(entry.qKey, entry.answer);
+        } else if (correctTabIndices.has(qIdx)) {
+          verifiedCorrectMemory.set(entry.qKey, entry.answer);
+        }
+      });
+    } else {
+      // If NetAcad didn't color Q-tabs red/green on the Result Page, mark multi-select / non-verified answers from the failed attempt for reconsideration
+      currentQuizAttemptHistory.forEach((entry) => {
+        if (!verifiedCorrectMemory.has(entry.qKey)) {
+          recordWrongAnswer(entry.qKey, entry.answer);
+        }
+      });
+    }
+  } catch (_) {}
+}
+
 let isAutonomousRunning = false;
 let isAutonomousPaused = false;
 let isScrapeInFlight = false;
@@ -363,13 +432,23 @@ ${m.options.map((o) => `  - ${o.text}`).join("\n")}`;
 
     if (allQuestionsData.length === 0) return true;
 
-    // --- Cache check ---
+    // --- Cache & Verified-Correct check ---
+    const qKeys = allQuestionsData.map((q) => getQuestionMemoryKey(q.question));
+    const hasWrongHistory = qKeys.some((k) => (wrongAnswersMemory.get(k) || []).length > 0);
     const fingerprint = `${providerCfg.provider}:${providerCfg.model || ""}:${getQuestionsFingerprint(allQuestionsData)}`;
-    if (apiAnswerCache.has(fingerprint)) {
+    if (!hasWrongHistory && apiAnswerCache.has(fingerprint)) {
       console.debug("NetAcad Scraper: Cache hit — skipping API call.");
       const cached = apiAnswerCache.get(fingerprint);
       for (let i = 0; i < allQuestionsData.length; i++) {
         await processSingleQuestionFn(allQuestionsData[i].mcqViewElement, allQuestionsData[i].originalIndex, apiKey, cached[i]);
+      }
+      return true;
+    }
+
+    // If ALL questions on this page already have a VERIFIED CORRECT answer from an earlier pass, reuse instantly!
+    if (allQuestionsData.every((_, i) => verifiedCorrectMemory.has(qKeys[i]))) {
+      for (let i = 0; i < allQuestionsData.length; i++) {
+        await processSingleQuestionFn(allQuestionsData[i].mcqViewElement, allQuestionsData[i].originalIndex, apiKey, verifiedCorrectMemory.get(qKeys[i]));
       }
       return true;
     }
@@ -392,6 +471,7 @@ ${m.options.map((o) => `  - ${o.text}`).join("\n")}`;
       answers: q.answers,
       questionType: q.questionType || "MCQ_SINGLE",
       images: idx === 0 ? pageImages : [],
+      wrongAnswers: wrongAnswersMemory.get(qKeys[idx]) || [],
     }));
     const batchApiResponse = getAiAnswersForBatchFn
       ? await getAiAnswersForBatchFn(questionsForPrompt, apiKey)
@@ -411,6 +491,12 @@ ${m.options.map((o) => `  - ${o.text}`).join("\n")}`;
       for (let i = 0; i < allQuestionsData.length; i++) {
         const answer = answers[i] || "Error: No answer for this question in batch response.";
         if (logFn) logFn("ANSWER", `Q="${(allQuestionsData[i].question || "").slice(0, 45)}" -> "${String(answer).slice(0, 90)}"`);
+        // Track attempt for self-learning if quiz fails and triggers Reset
+        const qKey = qKeys[i];
+        const existingHistIdx = currentQuizAttemptHistory.findIndex((h) => h.qKey === qKey);
+        if (existingHistIdx >= 0) currentQuizAttemptHistory[existingHistIdx].answer = answer;
+        else currentQuizAttemptHistory.push({ qKey, answer, qIndex: currentQuizAttemptHistory.length });
+
         const ok = await processSingleQuestionFn(allQuestionsData[i].mcqViewElement, allQuestionsData[i].originalIndex, apiKey, answer);
         if (ok !== false) anyMatched = true;
       }
@@ -546,12 +632,14 @@ async function runAutonomousLoop() {
       const confirmFn = resolveFn("confirmAndSubmitFinalAssessment");
       const unansweredFn = resolveFn("clickFirstUnansweredQuestionOnSubmitPage");
 
-      // 0a. If user clicked Quiz Only on a FAILED Result Page ("You have not passed"), auto-Reset once & retake!
+      // 0a. If user clicked Quiz Only on a FAILED Result Page ("You have not passed"), learn from wrong answers, Reset once & retake!
       if (!didAutoResetFailedQuiz && !isCourseScrollerRunning && detectFailedFn && detectFailedFn() && clickResetFn) {
         didAutoResetFailedQuiz = true;
+        learnFromCurrentQuizResult();
+        currentQuizAttemptHistory = [];
         apiAnswerCache.clear();
         if (clickResetFn()) {
-          setLivePhase("RESETTING QUIZ...");
+          setLivePhase("LEARNING & RESETTING...");
           await waitMs(1500);
           continue;
         }
@@ -877,16 +965,18 @@ async function runCourseScrollerLoop() {
           setLivePhase("SAVING QUIZ SCORE...");
           await waitMsScroller(1800);
 
-          // If the quiz scored below passing ("You have not passed"), auto-click Reset up to 2x & retake fresh!
+          // If the quiz scored below passing ("You have not passed"), learn wrong answers, Reset up to 2x & retake!
           for (let retakeNum = 1; retakeNum <= 2; retakeNum++) {
             if (!(detectFailedFn && detectFailedFn() && clickResetFn)) break;
             const retryKey = `retried:${retakeNum}:${window.location.href}`;
             if (visitedTopics.includes(retryKey)) break;
             visitedTopics.push(retryKey);
+            learnFromCurrentQuizResult();
+            currentQuizAttemptHistory = [];
             apiAnswerCache.clear();
             if (clickResetFn()) {
-              setLivePhase(`RETAKING QUIZ (${retakeNum}/2)...`);
-              console.log(`NetAcad Course Scroller: Quiz not passed — auto-resetting and retaking (${retakeNum}/2)!`);
+              setLivePhase(`LEARNING & RETAKING (${retakeNum}/2)...`);
+              console.log(`NetAcad Course Scroller: Quiz not passed — learned wrong answers, resetting and retaking (${retakeNum}/2)!`);
               await waitMsScroller(1500);
               await runAutonomousLoop();
               if (!isCourseScrollerRunning) break;

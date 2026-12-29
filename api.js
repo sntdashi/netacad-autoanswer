@@ -176,16 +176,19 @@ function extractRequiredChoiceCount(questionText) {
   return null;
 }
 
-function buildSinglePrompt(question, answers, questionType = null, hasImages = false) {
+function buildSinglePrompt(question, answers, questionType = null, hasImages = false, wrongAnswers = []) {
   const isMatching = question.toLowerCase().includes("matching question") || question.toLowerCase().includes("order");
   const reqCount = extractRequiredChoiceCount(question);
   const inferredType = isMatching ? "OBJECT_MATCHING" : (reqCount ? "MCQ_MULTIPLE" : (questionType || "MCQ_SINGLE"));
   const subject = inferCourseSubject();
   const countRule = reqCount ? `\nIMPORTANT: This question requires EXACTLY ${reqCount} correct option(s) separated by ' /// '.\n` : "";
+  const wrongRule = Array.isArray(wrongAnswers) && wrongAnswers.length > 0
+    ? `\nCRITICAL — PREVIOUS WRONG ANSWER(S) ALREADY REJECTED BY THE QUIZ GRADER (DO NOT REPEAT THESE!):\n${wrongAnswers.map((w) => `- "${w}" -> INCORRECT!`).join("\n")}\nYou MUST choose a DIFFERENT answer or combination from the Options list.\n`
+    : "";
   const visionNote = hasImages
     ? `\nVISUAL EXHIBIT ATTACHED: Carefully inspect the attached screenshot/topology diagram(s) — read all device names, VLANs, ports, IP addresses, MAC tables, and connections BEFORE answering.\n`
     : "";
-  return `You are a certified Cisco CCNA / Networking Academy expert in ${subject}. Verify every technical detail carefully (e.g. DHCPv4 DORA & T1/T2 lease renewal, DHCPv6/SLAAC, STP/RSTP, VLANs/trunks, EtherChannel, HSRP/FHRP, subnetting, CLI syntax).${visionNote}${countRule}
+  return `You are a certified Cisco CCNA / Networking Academy expert in ${subject}. Verify every technical detail carefully (e.g. DHCPv4 DORA & T1/T2 lease renewal, DHCPv6/SLAAC, STP/RSTP [RSTP Discarding = Disabled+Blocking+Listening], VLANs/trunks, EtherChannel, HSRP/FHRP, subnetting, CLI syntax).${visionNote}${countRule}${wrongRule}
 Question:
 ${question}
 
@@ -212,10 +215,13 @@ function buildBatchPrompt(questionsWithAnswers, hasImages = false) {
       const reqCount = extractRequiredChoiceCount(q.question);
       const typeHint = isMatching ? "OBJECT_MATCHING" : (reqCount ? "MCQ_MULTIPLE" : (q.questionType || "MCQ_SINGLE"));
       const countHint = reqCount ? ` [SELECT EXACTLY ${reqCount} OPTIONS]` : "";
+      const wrongHint = Array.isArray(q.wrongAnswers) && q.wrongAnswers.length > 0
+        ? `\nCRITICAL — ALREADY MARKED INCORRECT (DO NOT REPEAT! Pick a DIFFERENT answer/combination):\n${q.wrongAnswers.map((w) => `  X "${w}"`).join("\n")}`
+        : "";
       return `[QUESTION ${idx + 1}] (DOM-DETECTED TYPE: ${typeHint}${countHint})
 ${q.question}
 Options / Items:
-${q.answers.map((a, i) => `${i + 1}. ${a}`).join("\n")}`;
+${q.answers.map((a, i) => `${i + 1}. ${a}`).join("\n")}${wrongHint}`;
     })
     .join("\n\n");
 
@@ -223,12 +229,12 @@ ${q.answers.map((a, i) => `${i + 1}. ${a}`).join("\n")}`;
   const visionNote = hasImages
     ? `\nVISUAL EXHIBIT ATTACHED: Carefully inspect the attached screenshot/topology diagram(s) BEFORE answering.\n`
     : "";
-  return `You are a certified Cisco CCNA / Networking Academy expert in ${subject}. Verify every technical detail carefully (DHCPv4 DORA & T1/T2 renewal, DHCPv6/SLAAC, STP/RSTP, VLANs/trunks, EtherChannel, HSRP/FHRP, subnetting, CLI syntax).${visionNote}
+  return `You are a certified Cisco CCNA / Networking Academy expert in ${subject}. Verify every technical detail carefully (DHCPv4 DORA & T1/T2 renewal, DHCPv6/SLAAC, STP/RSTP [RSTP Discarding = Disabled+Blocking+Listening], VLANs/trunks, EtherChannel, HSRP/FHRP, subnetting, CLI syntax).${visionNote}
 ${formattedQuestions}
 
 CRITICAL INSTRUCTIONS:
 - Write a concise 1-sentence technical check in "reason" (max 15 words) BEFORE "answer" for accuracy.
-- Honor "DOM-DETECTED TYPE" and any "[SELECT EXACTLY N OPTIONS]" requirement strictly.
+- Honor "DOM-DETECTED TYPE", "[SELECT EXACTLY N OPTIONS]", and NEVER repeat any answer marked INCORRECT above!
 - Copy option text VERBATIM from the Options list (do not paraphrase).
 - MCQ_SINGLE: exact option text. MCQ_MULTIPLE: ALL correct options separated by ' /// '. OBJECT_MATCHING: 'A: <exact text> /// B: <exact text>'.
 - Return ONLY valid JSON with ${questionsWithAnswers.length} item(s) in order:
@@ -563,11 +569,12 @@ async function tryBackupProviders(cfg, primaryProvider, prompt, useJsonMode, ima
   const now = Date.now();
   const backupCandidates = [
     { p: "groq", key: cfg.groqApiKey, m: sanitizeModelName(cfg.groqModel, "openai/gpt-oss-120b") },
+    { p: "groq", key: cfg.groqApiKey, m: "qwen/qwen3.8-27b" },
     { p: "gemini", key: cfg.geminiApiKey, m: "gemini-3.5-flash-lite" },
     { p: "openrouter", key: cfg.openrouterApiKey, m: sanitizeModelName(cfg.openrouterModel, "google/gemini-2.5-flash") },
     { p: "openai", key: cfg.openaiApiKey, m: sanitizeModelName(cfg.openaiModel, "gpt-4o-mini") },
     { p: "anthropic", key: cfg.anthropicApiKey, m: sanitizeModelName(cfg.anthropicModel, "claude-3-5-haiku-latest") },
-  ].filter((b) => b.p !== primaryProvider && b.key && (quotaCooldownMap.get(`${b.p}:${b.m}`) || 0) <= now);
+  ].filter((b) => (b.p !== primaryProvider || b.m !== cfg.model) && b.key && (quotaCooldownMap.get(`${b.p}:${b.m}`) || 0) <= now);
 
   for (const backup of backupCandidates) {
     try {
@@ -881,7 +888,7 @@ async function answerWithGeminiFallback(question, answers, questionType = "MCQ_S
   throw new Error("Fallback failed: No Gemini, OpenRouter, or primary provider API key is configured.");
 }
 
-async function getAiAnswer(questionText, answerTexts, overrideApiKey = null, questionType = null, images = []) {
+async function getAiAnswer(questionText, answerTexts, overrideApiKey = null, questionType = null, images = [], wrongAnswers = []) {
   try {
     const cfg = await getProviderConfig();
     const hasImages = Array.isArray(images) && images.length > 0;
@@ -942,7 +949,7 @@ async function getAiAnswer(questionText, answerTexts, overrideApiKey = null, que
       }
     }
 
-    const prompt = buildSinglePrompt(questionText, answerTexts, questionType, hasImages);
+    const prompt = buildSinglePrompt(questionText, answerTexts, questionType, hasImages, wrongAnswers);
     const rawResponse = await queryAiProvider(prompt, overrideApiKey, true, 2, images);
 
     try {
