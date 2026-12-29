@@ -450,12 +450,14 @@ async function runAutonomousLoop() {
   }
 
   let loopIteration = 0;
-  const maxLoops = 60;
+  const maxLoops = 120;
   let lastQuestionSnippet = "";
   let sameQuestionAttempts = 0;
   const retriedUnansweredQs = [];
   let quizFinishedCleanly = false;
   let didAutoResetFailedQuiz = false;
+  const logFn = resolveFn("logDebug");
+  if (logFn) logFn("QUIZ", "Started Quiz Auto-Pilot");
 
   try {
     // Handle Quiz intro screen ("Start Quiz" / "Begin") automatically if user clicked Quiz Only there
@@ -561,7 +563,9 @@ async function runAutonomousLoop() {
 
       // 2. Answer current question
       setLivePhase(`SOLVING Q${loopIteration + 1}...`);
+      const t0 = Date.now();
       const scrapedOk = await scrapeData();
+      if (logFn) logFn("QUIZ", `Step #${loopIteration + 1} scrapedOk=${scrapedOk} (${Date.now() - t0}ms) q="${currentQuestionSnippet.slice(0, 50)}"`);
       await waitMs(150);  // minimal settle after auto-select + auto-submit
 
       if (!isAutonomousRunning) break;
@@ -808,6 +812,8 @@ async function runCourseScrollerLoop() {
         const isAlreadyQuizResult = !!(detectResultFn && detectResultFn());
         const isQuizPage = !!(hasQuizFn && hasQuizFn());
 
+        const logFn = resolveFn("logDebug");
+        if (logFn) logFn("SCROLL", `Iter #${iterations + 1} isQuiz=${isQuizPage} isResult=${isAlreadyQuizResult} title="${document.title.slice(0, 40)}"`);
         if (isQuizPage && !isAlreadyQuizResult) {
           setLivePhase("SOLVING QUIZ (AI)...");
           console.log("NetAcad Course Scroller: Quiz detected — pausing scroll and running full Quiz Auto-Pilot until finished!");
@@ -937,6 +943,8 @@ async function runCourseScrollerLoop() {
         await waitForSectionContentReady(pageFingerprintBeforeNav, 7000);
         iterations++;
       } catch (sectionErr) {
+        const logFn = resolveFn("logDebug");
+        if (logFn) logFn("SCROLL-ERR", sectionErr ? sectionErr.message : String(sectionErr));
         console.error(`NetAcad AutoAnswer: Course Scroller error on section #${iterations + 1}:`, sectionErr);
         await waitMsScroller(1500);
         iterations++;

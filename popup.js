@@ -349,6 +349,26 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  // 1-Click Copy Debug Log
+  const copyLogBtn = document.getElementById("copyLogBtn");
+  if (copyLogBtn) {
+    copyLogBtn.addEventListener("click", () => {
+      chrome.storage.local.get(["copilotDebugLogs"], (res) => {
+        const logs = Array.isArray(res && res.copilotDebugLogs) ? res.copilotDebugLogs : [];
+        if (logs.length === 0) {
+          setStatus("Belum ada debug log tercatat.", "#94a3b8");
+          return;
+        }
+        const header = `=== NetAcad Copilot v3.0 Debug Log (${providerSelect.value}/${modelSelect.value}) ===\n`;
+        navigator.clipboard.writeText(header + logs.join("\n")).then(() => {
+          setStatus(`Copied ${logs.length} log baris! Paste ke chat.`, "#6ee7b7");
+        }).catch(() => {
+          setStatus("Gagal copy ke clipboard.", "#fca5a5");
+        });
+      });
+    });
+  }
+
   // Export utilities
   const exportMdBtn = document.getElementById("exportMdBtn");
   const exportJsonBtn = document.getElementById("exportJsonBtn");

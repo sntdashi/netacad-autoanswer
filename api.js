@@ -1,4 +1,23 @@
-// Multi-Provider AI Engine for NetAcad AutoAnswer (Structured Output & Question Type Analysis)
+// Multi-Provider AI Engine for NetAcad Copilot v3.0
+
+// Rolling debug ring-buffer stored in chrome.storage.local (last 80 events) for 1-click Copy Debug Log
+function logDebug(tag, message) {
+  try {
+    const ts = new Date().toTimeString().slice(0, 8);
+    const frameTag = typeof window !== "undefined" && window.top === window ? "TOP" : "IFRAME";
+    const line = `[${ts}][${frameTag}][${tag}] ${String(message).slice(0, 260)}`;
+    console.debug("NetAcad Copilot:", line);
+    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.get(["copilotDebugLogs"], (res) => {
+        if (chrome.runtime && chrome.runtime.lastError) return;
+        const logs = Array.isArray(res && res.copilotDebugLogs) ? res.copilotDebugLogs : [];
+        logs.push(line);
+        if (logs.length > 80) logs.splice(0, logs.length - 80);
+        chrome.storage.local.set({ copilotDebugLogs: logs });
+      });
+    }
+  } catch (_) {}
+}
 
 const DEPRECATED_MODEL_MAP = {
   "gemini-2.5-flash": "gemini-3.5-flash-lite",
@@ -504,9 +523,11 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
       if ((isRateLimit || isTransientServer || isModelNotFound) && attempt < retries) {
         const waitMs = isModelNotFound ? 200 : (isRateLimit ? parseRateLimitDelayMs(errMsg) : (attempt + 1) * 2000);
         const waitSec = Math.round(waitMs / 1000);
+        logDebug("API-RETRY", `${provider}/${activeModel} err=${errMsg.slice(0, 100)} retry=${attempt + 1}/${retries}`);
         console.warn(`NetAcad AI Engine: ${isModelNotFound ? "Model unavailable (404)" : isRateLimit ? "Rate limit (429)" : "Server spike (503)"} on ${provider} (${activeModel}). Falling back / retrying attempt ${attempt + 1}/${retries} in ${waitSec}s...`);
         await new Promise((r) => setTimeout(r, waitMs));
       } else {
+        logDebug("API-ERR", `${provider}/${activeModel} FAILED: ${errMsg.slice(0, 140)}`);
         if (isRateLimit) {
           const waitMs = parseRateLimitDelayMs(errMsg);
           const waitSec = Math.round(waitMs / 1000);
@@ -922,6 +943,7 @@ async function getAiAnswersForBatch(questionsWithAnswers, overrideApiKey = null)
 }
 
 const apiExports = {
+  logDebug,
   getProviderConfig,
   getAiAnswer,
   getAiAnswersForBatch,
