@@ -36,7 +36,47 @@ chrome.commands.onCommand.addListener((command) => {
   }
 });
 
+// Track short-lived auto-close window for Lab/PDF resource tabs opened by Course Scroller
+let autoCloseResourceState = { openerTabId: null, expiresAt: 0 };
+
+if (chrome.tabs && chrome.tabs.onCreated) {
+  chrome.tabs.onCreated.addListener((tab) => {
+    if (
+      autoCloseResourceState.openerTabId &&
+      Date.now() <= autoCloseResourceState.expiresAt &&
+      tab.openerTabId === autoCloseResourceState.openerTabId &&
+      tab.id !== autoCloseResourceState.openerTabId
+    ) {
+      const openerId = autoCloseResourceState.openerTabId;
+      const spawnedTabId = tab.id;
+      // Immediately keep focus on the NetAcad course tab so Course Scroller doesn't stall
+      chrome.tabs.update(openerId, { active: true }, () => {
+        void chrome.runtime.lastError;
+      });
+      // Close the spawned Lab/PDF tab shortly after so completion registers without tab clutter
+      setTimeout(() => {
+        chrome.tabs.remove(spawnedTabId, () => {
+          void chrome.runtime.lastError;
+        });
+      }, 350);
+    }
+  });
+}
+
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request && request.action === "armAutoCloseResourceTabs") {
+    const tabId = sender.tab && sender.tab.id;
+    const durationMs = typeof request.durationMs === "number" ? request.durationMs : 4000;
+    if (tabId && durationMs > 0) {
+      autoCloseResourceState = { openerTabId: tabId, expiresAt: Date.now() + durationMs };
+      sendResponse({ success: true });
+    } else {
+      autoCloseResourceState = { openerTabId: null, expiresAt: 0 };
+      sendResponse({ success: false });
+    }
+    return true;
+  }
+
   if (request && request.action === "broadcastProcessPage") {
     const tabId = sender.tab && sender.tab.id;
     if (tabId) {
@@ -47,5 +87,30 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     }
     return true;
   }
+
+  // Proxy AI API fetch requests from content scripts to bypass page CSP/CORS restrictions
+  if (request && request.action === "proxyFetch") {
+    const { url, method = "POST", headers = {}, body } = request;
+    if (!url || typeof url !== "string") {
+      sendResponse({ ok: false, status: 0, text: "", error: "Missing URL for proxyFetch" });
+      return false;
+    }
+
+    fetch(url, {
+      method,
+      headers,
+      body: typeof body === "string" ? body : (body ? JSON.stringify(body) : undefined),
+    })
+      .then(async (response) => {
+        const text = await response.text();
+        sendResponse({ ok: response.ok, status: response.status, text });
+      })
+      .catch((err) => {
+        sendResponse({ ok: false, status: 0, text: "", error: err ? err.message : String(err) });
+      });
+
+    return true; // keep message channel open for async response
+  }
+
   return false;
 });

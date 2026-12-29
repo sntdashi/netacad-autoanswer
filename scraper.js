@@ -195,7 +195,13 @@ async function scrapeData(currentAttempt = 1) {
 
     console.debug(`NetAcad Scraper: Found ${mcqViewElements.length} question element(s).`);
 
-    if (!apiKey) {
+    const hasUsableKey = !!(
+      apiKey ||
+      (providerCfg.useDecisionModelForMcq && (providerCfg.mercuryApiKey || providerCfg.openrouterApiKey)) ||
+      providerCfg.mercuryApiKey
+    );
+
+    if (!hasUsableKey) {
       for (const [index, mcqViewElement] of mcqViewElements.entries()) {
         await processSingleQuestionFn(mcqViewElement, index, null,
           `Error: API Key for ${providerCfg.provider || "selected provider"} is not set in extension popup.`);
@@ -281,7 +287,7 @@ ${m.options.map((o) => `  - ${o.text}`).join("\n")}`;
     if (allQuestionsData.length === 0) return true;
 
     // --- Cache check ---
-    const fingerprint = `${providerCfg.provider}:${getQuestionsFingerprint(allQuestionsData)}`;
+    const fingerprint = `${providerCfg.provider}:${providerCfg.model || ""}:${getQuestionsFingerprint(allQuestionsData)}`;
     if (apiAnswerCache.has(fingerprint)) {
       console.debug("NetAcad Scraper: Cache hit — skipping API call.");
       const cached = apiAnswerCache.get(fingerprint);
@@ -538,6 +544,19 @@ async function runCourseScrollerLoop() {
 
         const checkBtnFn = resolveFn("autoClickAllCheckButtonsOnPage");
         if (checkBtnFn) checkBtnFn();
+
+        const interactFn = resolveFn("autoInteractWithPageComponents");
+        if (interactFn) {
+          // Arm short auto-close window so any Lab/PDF tab spawned by window.open() closes automatically
+          // and focus stays on the NetAcad course tab.
+          if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
+            chrome.runtime.sendMessage({ action: "armAutoCloseResourceTabs", durationMs: 4000 }, () => {
+              void chrome.runtime.lastError;
+            });
+          }
+          const count = interactFn();
+          if (count > 0) await waitMsScroller(500);
+        }
 
         // Record page data into local storage database
         await recordPageData();
@@ -901,14 +920,22 @@ const scraperExports = {
   toggleAutonomousPause,
   stopAutonomousLoop,
   stopCourseScrollerLoop,
-  // Progress state (read-only from outside — content.js uses these for getStatus)
-  get scrollerCurrentSection() { return scrollerCurrentSection; },
-  get scrollerTotalSections()  { return scrollerTotalSections;  },
+};
+
+const scraperStateDescriptors = {
+  isAutonomousRunning:    { get: () => isAutonomousRunning,    configurable: true, enumerable: true },
+  isAutonomousPaused:     { get: () => isAutonomousPaused,     configurable: true, enumerable: true },
+  isCourseScrollerRunning:{ get: () => isCourseScrollerRunning, configurable: true, enumerable: true },
+  isScrapeInFlight:       { get: () => isScrapeInFlight,       configurable: true, enumerable: true },
+  scrollerCurrentSection: { get: () => scrollerCurrentSection, configurable: true, enumerable: true },
+  scrollerTotalSections:  { get: () => scrollerTotalSections,  configurable: true, enumerable: true },
 };
 
 if (typeof window !== "undefined") {
   Object.assign(window, scraperExports);
+  Object.defineProperties(window, scraperStateDescriptors);
 }
 if (typeof globalThis !== "undefined") {
   Object.assign(globalThis, scraperExports);
+  Object.defineProperties(globalThis, scraperStateDescriptors);
 }

@@ -1,5 +1,56 @@
 // Multi-Provider AI Engine for NetAcad AutoAnswer (Structured Output & Question Type Analysis)
 
+const DEPRECATED_MODEL_MAP = {
+  "gemini-2.5-flash": "gemini-3.5-flash-lite",
+  "gemini-2.0-flash": "gemini-3.5-flash-lite",
+};
+
+function sanitizeModelName(model, fallback) {
+  if (!model || typeof model !== "string") return fallback;
+  const trimmed = model.trim();
+  return DEPRECATED_MODEL_MAP[trimmed] || trimmed || fallback;
+}
+
+// Route fetch calls through background service worker when available to avoid page CSP/CORS issues
+async function extensionFetch(url, options = {}) {
+  if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
+    try {
+      const proxyRes = await new Promise((resolve, reject) => {
+        chrome.runtime.sendMessage(
+          {
+            action: "proxyFetch",
+            url,
+            method: options.method || "POST",
+            headers: options.headers || {},
+            body: options.body,
+          },
+          (res) => {
+            if (chrome.runtime.lastError) {
+              reject(new Error(chrome.runtime.lastError.message));
+            } else {
+              resolve(res);
+            }
+          }
+        );
+      });
+      if (proxyRes && typeof proxyRes.ok === "boolean") {
+        if (proxyRes.error && proxyRes.status === 0) {
+          throw new Error(proxyRes.error);
+        }
+        return {
+          ok: proxyRes.ok,
+          status: proxyRes.status,
+          text: async () => proxyRes.text || "",
+          json: async () => JSON.parse(proxyRes.text || "{}"),
+        };
+      }
+    } catch (proxyErr) {
+      console.debug("NetAcad API Engine: proxyFetch unavailable, falling back to direct fetch:", proxyErr.message);
+    }
+  }
+  return fetch(url, options);
+}
+
 function getProviderConfig() {
   return new Promise((resolve) => {
     chrome.storage.sync.get(
@@ -19,21 +70,25 @@ function getProviderConfig() {
         const modelField = `${provider}Model`;
 
         const defaults = {
-          gemini: "gemini-3.6-flash",
+          gemini: "gemini-3.5-flash-lite",
           groq: "llama-3.3-70b-versatile",
           openai: "gpt-4o-mini",
           anthropic: "claude-3-5-haiku-latest",
-          openrouter: "inception/mercury-decide:free",
+          openrouter: "google/gemini-2.5-flash",
         };
+
+        const rawModel = res[modelField] || defaults[provider] || "";
+        const sanitizedModel = sanitizeModelName(rawModel, defaults[provider] || "");
+        const sanitizedGeminiModel = sanitizeModelName(res.geminiModel, defaults.gemini);
 
         resolve({
           provider,
           apiKey: res[keyField] || "",
-          model: res[modelField] || defaults[provider] || "",
+          model: sanitizedModel,
           geminiApiKey: res.geminiApiKey || "",
-          geminiModel: res.geminiModel || defaults.gemini,
+          geminiModel: sanitizedGeminiModel,
           openrouterApiKey: res.openrouterApiKey || (provider === "openrouter" ? res[keyField] : ""),
-          openrouterModel: res.openrouterModel || defaults.openrouter,
+          openrouterModel: sanitizeModelName(res.openrouterModel, defaults.openrouter),
           mercuryApiKey: res.mercuryApiKey || "",
           useDecisionModelForMcq: res.useDecisionModelForMcq === true,
         });
@@ -124,7 +179,13 @@ CRITICAL INSTRUCTIONS:
 - For OBJECT_MATCHING: output ALL pairs: 'A: <exact option text> /// B: <exact option text>'.
 - For questions involving numbers, IP addresses, subnet masks, or technical notation: return the EXACT string as shown in the option list, including all digits, dots, slashes, and units. Do NOT paraphrase or round.
 - For code snippet / math questions: carefully check return types (list vs tuple) and operators (e.g. x**x exponentiation vs x*x multiplication).
-- Return ONLY valid JSON object with no extra text outside JSON.`;
+- Return ONLY a valid JSON object matching this exact schema (one entry per question, in the exact same order, with ${questionsWithAnswers.length} items total):
+{
+  "results": [
+    { "type": "MCQ_SINGLE", "answer": "exact option text" }
+  ]
+}
+No markdown fences, no commentary outside JSON.`;
 }
 
 // Robust JSON Extractor & Sanitizer
@@ -161,7 +222,7 @@ function safeParseJsonResponse(rawText) {
 // --- Provider Implementations with Structured Output (JSON mode) ---
 
 async function callGeminiApi(prompt, apiKey, modelName, useJsonMode = false) {
-  const model = modelName || "gemini-3.6-flash";
+  const model = sanitizeModelName(modelName, "gemini-3.5-flash-lite");
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
   const payload = {
@@ -172,7 +233,7 @@ async function callGeminiApi(prompt, apiKey, modelName, useJsonMode = false) {
     payload.generationConfig = { responseMimeType: "application/json" };
   }
 
-  const response = await fetch(url, {
+  const response = await extensionFetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -203,7 +264,7 @@ async function callGroqApi(prompt, apiKey, modelName, useJsonMode = false) {
     payload.response_format = { type: "json_object" };
   }
 
-  const response = await fetch(url, {
+  const response = await extensionFetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -224,20 +285,24 @@ async function callGroqApi(prompt, apiKey, modelName, useJsonMode = false) {
 }
 
 async function callOpenAiApi(prompt, apiKey, modelName, useJsonMode = false) {
-  const model = modelName || "gpt-4o-mini";
+  const model = sanitizeModelName(modelName, "gpt-4o-mini");
   const url = "https://api.openai.com/v1/chat/completions";
 
+  const isReasoningModel = /^o[134](?:-|$)/i.test(model);
   const payload = {
     model: model,
     messages: [{ role: "user", content: prompt }],
-    temperature: 0.1,
   };
+
+  if (!isReasoningModel) {
+    payload.temperature = 0.1;
+  }
 
   if (useJsonMode) {
     payload.response_format = { type: "json_object" };
   }
 
-  const response = await fetch(url, {
+  const response = await extensionFetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -258,10 +323,10 @@ async function callOpenAiApi(prompt, apiKey, modelName, useJsonMode = false) {
 }
 
 async function callAnthropicApi(prompt, apiKey, modelName, useJsonMode = false) {
-  const model = modelName || "claude-3-5-haiku-latest";
+  const model = sanitizeModelName(modelName, "claude-3-5-haiku-latest");
   const url = "https://api.anthropic.com/v1/messages";
 
-  const response = await fetch(url, {
+  const response = await extensionFetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -301,7 +366,7 @@ async function callOpenRouterApi(prompt, apiKey, modelName, useJsonMode = false)
     payload.response_format = { type: "json_object" };
   }
 
-  const response = await fetch(url, {
+  const response = await extensionFetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -373,7 +438,7 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
         if (isRateLimit) {
           const waitMs = parseRateLimitDelayMs(errMsg);
           const waitSec = Math.round(waitMs / 1000);
-          throw new Error(`Rate limit exceeded for ${provider} (${model}). Please wait ~${waitSec}s or switch to Gemini 3.6 Flash in extension popup.`);
+          throw new Error(`Rate limit exceeded for ${provider} (${model}). Please wait ~${waitSec}s or switch to Gemini 3.5 Flash Lite in extension popup.`);
         }
         throw err;
       }
@@ -409,7 +474,7 @@ async function callOpenRouterDecisionsApi(state, questionsDict, apiKey, modelNam
     questions: questionsDict,
   };
 
-  const response = await fetch(url, {
+  const response = await extensionFetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -508,7 +573,7 @@ async function answerWithGeminiFallback(question, answers, questionType = "MCQ_S
   if (config.geminiApiKey) {
     try {
       console.log("NetAcad Decision Engine: Falling back to native Google Gemini API...");
-      const raw = await callGeminiApi(prompt, config.geminiApiKey, config.geminiModel || "gemini-3.6-flash", true);
+      const raw = await callGeminiApi(prompt, config.geminiApiKey, config.geminiModel || "gemini-3.5-flash-lite", true);
       const parsed = safeParseJsonResponse(raw);
       if (parsed && typeof parsed.answer === "string") return cleanOptionPrefix(parsed.answer);
       if (typeof parsed === "string") return cleanOptionPrefix(parsed);
@@ -529,7 +594,16 @@ async function answerWithGeminiFallback(question, answers, questionType = "MCQ_S
     return cleanOptionPrefix(raw);
   }
 
-  throw new Error("Gemini fallback failed: Neither Gemini nor OpenRouter API key is configured.");
+  // 3. Fallback to primary configured provider (e.g., Groq, OpenAI, Anthropic)
+  if (config.apiKey) {
+    const raw = await queryAiProvider(prompt, config.apiKey, true);
+    const parsed = safeParseJsonResponse(raw);
+    if (parsed && typeof parsed.answer === "string") return cleanOptionPrefix(parsed.answer);
+    if (typeof parsed === "string") return cleanOptionPrefix(parsed);
+    return cleanOptionPrefix(raw);
+  }
+
+  throw new Error("Fallback failed: No Gemini, OpenRouter, or primary provider API key is configured.");
 }
 
 async function getAiAnswer(questionText, answerTexts, overrideApiKey = null, questionType = null) {
@@ -613,7 +687,7 @@ async function getAiAnswer(questionText, answerTexts, overrideApiKey = null, que
     return cleanOptionPrefix(rawResponse.replace(/```json/g, "").replace(/```/g, ""));
   } catch (error) {
     console.error("NetAcad API Engine: Single question error:", error);
-    return `Error calling AI API: ${error.message}`;
+    return `Error: AI API call failed — ${error.message}`;
   }
 }
 
@@ -723,6 +797,18 @@ async function getAiAnswersForBatch(questionsWithAnswers, overrideApiKey = null)
       items = parsed.results;
     } else if (parsed && Array.isArray(parsed.answers)) {
       items = parsed.answers;
+    } else if (parsed && Array.isArray(parsed.questions)) {
+      items = parsed.questions;
+    } else if (parsed && typeof parsed === "object" && typeof parsed.answer === "string" && questionsWithAnswers.length === 1) {
+      items = [parsed];
+    } else if (parsed && typeof parsed === "object") {
+      // Fallback: handle keyed objects like { "question_1": { answer: "..." }, "question_2": ... }
+      const objValues = Object.values(parsed);
+      if (objValues.length > 0 && objValues.every((v) => typeof v === "string" || (v && typeof v === "object" && typeof v.answer === "string"))) {
+        items = objValues;
+      } else {
+        throw new Error("AI response did not contain a valid results/answers array.");
+      }
     } else {
       throw new Error("AI response did not contain a valid results/answers array.");
     }
@@ -746,7 +832,7 @@ async function getAiAnswersForBatch(questionsWithAnswers, overrideApiKey = null)
     return { answers: answersArray };
   } catch (error) {
     console.error("NetAcad API Engine: Batch question error:", error);
-    return { error: `Error calling AI API: ${error.message}` };
+    return { error: `Error: AI API call failed — ${error.message}` };
   }
 }
 

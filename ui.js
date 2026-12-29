@@ -715,6 +715,94 @@ function autoClickAllCheckButtonsOnPage() {
   return clickedCount;
 }
 
+// --- NetAcad Interactive Component & Lab/PDF Resource Completer ---
+// Scoped strictly inside `page-view` -> `article-view` -> `block-view` so it never clicks sidebar/header navigation.
+function autoInteractWithPageComponents() {
+  let interactedCount = 0;
+  try {
+    const appRoot = document.querySelector("app-root");
+    const pageView = appRoot?.shadowRoot?.querySelector("page-view");
+    if (!pageView?.shadowRoot) return 0;
+
+    const blockViews = [];
+    pageView.shadowRoot.querySelectorAll("article-view").forEach((av) => {
+      if (av.shadowRoot) {
+        av.shadowRoot.querySelectorAll("block-view").forEach((bv) => blockViews.push(bv));
+      }
+    });
+
+    const SKIP_TEXT_RE = /\b(next|prev|previous|submit|skip|reset|back|close|cancel|lanjut|kembali)\b/i;
+
+    for (const bv of blockViews) {
+      if (!bv.shadowRoot) continue;
+      // Skip quiz blocks — those are handled by the AI quiz solver
+      if (bv.shadowRoot.querySelector("mcq-view, object-matching-view, fill-blank-view")) continue;
+
+      const blockRoots = [bv.shadowRoot, ...getShadowRoots(bv)];
+      for (const root of blockRoots) {
+        // 1. Lab / Packet Tracer / PDF resource links & cards (e.g., "Configure Basic Router Settings")
+        const resourceLinks = Array.from(
+          root.querySelectorAll(
+            "a[href], [class*='link'] button, [class*='resource'] button, [class*='download'] button, [class*='document'] button, [class*='pdf'] button, [class*='lab'] button, [class*='file'] button, [class*='card'] a, [class*='card'] button"
+          )
+        );
+
+        for (const el of resourceLinks) {
+          try {
+            if (el.disabled || el.offsetParent === null) continue;
+            if (el.dataset && el.dataset.netacadAutoClicked === "1") continue;
+            const text = (el.innerText || el.getAttribute("aria-label") || el.title || "").trim();
+            if (SKIP_TEXT_RE.test(text)) continue;
+
+            // Prevent default browser navigation/download so NetAcad's JS click handler marks completion
+            // without opening dozens of PDF tabs or downloading .pka files to disk.
+            const isAnchor = el.tagName && el.tagName.toLowerCase() === "a";
+            if (isAnchor) {
+              const blockNav = (e) => e.preventDefault();
+              el.addEventListener("click", blockNav, { once: true });
+              el.click();
+              el.removeEventListener("click", blockNav);
+            } else {
+              // Skip explicit file-download buttons if they aren't anchors (avoid triggering downloads)
+              const href = el.getAttribute("href") || "";
+              const isDownloadOnly = el.hasAttribute("download") || /\.(pka|pkt|zip|rar)$/i.test(href) || el.querySelector("[class*='download'], [icon*='download']");
+              if (isDownloadOnly) continue;
+              dispatchFullClickSequence(el);
+            }
+
+            if (el.dataset) el.dataset.netacadAutoClicked = "1";
+            interactedCount++;
+            console.debug(`NetAcad AutoAnswer: Interacted with resource/lab item ("${text.slice(0, 60)}")`);
+          } catch (_) {}
+        }
+
+        // 2. Accordions, Tabs, Hotgraphic pins, Flipcards inside content blocks
+        const interactiveControls = Array.from(
+          root.querySelectorAll(
+            "[aria-expanded='false'], [role='tab'][aria-selected='false'], .accordion__item-btn, .tabs__nav-item-btn, .hotgraphic__pin, .flipcard__item, [class*='accordion'] button, [class*='tab'] button"
+          )
+        );
+
+        for (const ctrl of interactiveControls) {
+          try {
+            if (ctrl.disabled || ctrl.offsetParent === null) continue;
+            if (ctrl.dataset && ctrl.dataset.netacadAutoClicked === "1") continue;
+            const text = (ctrl.innerText || ctrl.getAttribute("aria-label") || "").trim();
+            if (SKIP_TEXT_RE.test(text)) continue;
+
+            dispatchFullClickSequence(ctrl);
+            if (ctrl.dataset) ctrl.dataset.netacadAutoClicked = "1";
+            interactedCount++;
+          } catch (_) {}
+        }
+      }
+    }
+  } catch (err) {
+    console.error("NetAcad UI: Error in autoInteractWithPageComponents:", err);
+  }
+  return interactedCount;
+}
+
 // --- Quiz / "Check Your Understanding" Section Detector ---
 function detectQuizOrCheckYourUnderstandingOnPage() {
   const roots = [document, ...(typeof getShadowRoots === "function" ? getShadowRoots(document) : [])];
@@ -952,8 +1040,12 @@ function stripNonAlphanumeric(text) {
   return (text || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
+function isErrorMessage(text) {
+  return typeof text === "string" && /^error\b/i.test(text.trim());
+}
+
 async function autoSelectOptionsInDom(mcqViewElement, answerText) {
-  if (!mcqViewElement || !answerText || answerText.toLowerCase().startsWith("error:")) return;
+  if (!mcqViewElement || !answerText || isErrorMessage(answerText)) return;
 
   try {
     const sr = mcqViewElement ? mcqViewElement.shadowRoot : null;
@@ -1539,7 +1631,7 @@ async function handleRefreshAction(questionText, answerTexts, apiKey, aiAnswerDi
   const qType = detectTypeFn && mcqViewElement ? detectTypeFn(mcqViewElement) : null;
   const rawAiResponse = await fetchFn(questionText, answerTexts, apiKey, qType);
 
-  if (rawAiResponse && !rawAiResponse.toLowerCase().startsWith("error:")) {
+  if (rawAiResponse && !isErrorMessage(rawAiResponse)) {
     badge.textContent = "Done";
     badge.style.backgroundColor = "#e7f4ec";
     badge.style.color = "#166534";
@@ -1555,11 +1647,12 @@ async function handleRefreshAction(questionText, answerTexts, apiKey, aiAnswerDi
       aiAnswerDisplay.appendChild(buildAnswerNode("AI Suggestion:", [rawAiResponse]));
     }
 
+    const isMatching = mcqViewElement && mcqViewElement.tagName && mcqViewElement.tagName.toLowerCase() === "object-matching-view";
     const stored = await chrome.storage.sync.get(["autoSelect", "autoSubmit"]);
-    if (stored.autoSelect !== false) {
+    if (!isMatching && stored.autoSelect !== false) {
       await autoSelectOptionsInDom(mcqViewElement, rawAiResponse);
     }
-    if (stored.autoSubmit === true) {
+    if (!isMatching && stored.autoSubmit === true) {
       autoSubmitQuestion(mcqViewElement);
     }
   } else {
@@ -1635,7 +1728,7 @@ async function processSingleQuestion(mcqViewElement, index, apiKey, preFetchedAi
     badge.style.borderColor = "#f3d9ae";
     badge.classList.remove("ai-badge-settle");
   } else if (preFetchedAiAnswer) {
-    if (preFetchedAiAnswer.toLowerCase().startsWith("error:")) {
+    if (isErrorMessage(preFetchedAiAnswer)) {
       badge.textContent = "Error";
       badge.style.backgroundColor = "#fdecea";
       badge.style.color = "#8f1d14";
@@ -1680,6 +1773,7 @@ async function processSingleQuestion(mcqViewElement, index, apiKey, preFetchedAi
 }
 
 const exportsList = {
+  getShadowRoots,
   createAiAssistantUI,
   extractQuestionAndAnswers,
   extractMatchingQuestion,
@@ -1689,13 +1783,13 @@ const exportsList = {
   findExactMatchingElements,
   processMatchingPairsSequentially,
   autoClickAllCheckButtonsOnPage,
+  autoInteractWithPageComponents,
   detectQuizOrCheckYourUnderstandingOnPage,
   autoCompleteVideosOnPage,
   autoScrollModulePage,
+  isTocItemCompleted,
   parseThreeLevelCourseToC,
   navigateToFirstIncompleteLevel3Item,
-  checkModuleCompletionStatus,
-  navigateToFirstIncompleteModule,
   navigateToNextSubModule,
   autoSelectOptionsInDom,
   autoSubmitQuestion,

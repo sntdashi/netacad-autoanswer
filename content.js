@@ -80,6 +80,7 @@ const FLOATING_BTN_IDLE_HTML = `<span style="position:relative;display:inline-fl
 
 function injectFloatingButton() {
   if (window.top !== window) return; // top frame only
+  if (document.contentType === "application/pdf") return; // skip PDF viewer tabs
   if (document.getElementById(FLOATING_BTN_ID)) return;
   if (!document.body) {
     document.addEventListener("DOMContentLoaded", injectFloatingButton, { once: true });
@@ -362,7 +363,8 @@ const autoRunScraper = async () => {
   const cfg = getCfgFn ? await getCfgFn() : { apiKey: "" };
   const { showAnswers } = await chrome.storage.sync.get(["showAnswers"]);
 
-  if (cfg.apiKey && showAnswers !== false) {
+  const hasUsableKey = !!(cfg.apiKey || cfg.mercuryApiKey || cfg.openrouterApiKey);
+  if (hasUsableKey && showAnswers !== false) {
     if (typeof window.scrapeData === "function") {
       await window.scrapeData();
       initMutationObserver();
@@ -389,6 +391,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
   // ── Export Course Data ──
   if (request.action === "exportCourseData") {
+    if (window.top !== window) return false; // trigger single download from top frame only
     const exportFn = resolveFn("exportScrapedCourseData");
     if (exportFn) {
       exportFn(request.format || "markdown");
@@ -413,11 +416,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
     const fn = autoLoopFn || scrapeFn;
     if (fn) {
-      fn().then(() => {
-        updateFloatingButtonState();
-        sendResponse({ success: true });
-      }).catch((err) => sendResponse({ success: false, error: String(err) }));
-      return true; // async
+      // Respond immediately so popup does not hang while the quiz loop runs
+      Promise.resolve(fn())
+        .then(() => updateFloatingButtonState())
+        .catch((err) => console.error("NetAcad AutoAnswer: processPage error:", err));
+      updateFloatingButtonState();
+      sendResponse({ success: true });
+      return true;
     }
     sendResponse({ success: false, error: "scrapeData not found" });
     return false;
@@ -425,9 +430,16 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
   // ── Course Scroller ──
   if (request.action === "runCourseScroller") {
+    const hasAppRoot = !!document.querySelector("app-root");
+    const tocFn = resolveFn("parseThreeLevelCourseToC");
+    const hasToc = !!(tocFn && (tocFn().allSubTopics || []).length > 0);
+    if (!hasAppRoot && !hasToc) return false;
+
     const scrollerFn = resolveFn("runCourseScrollerLoop");
     if (scrollerFn) {
-      scrollerFn();
+      Promise.resolve(scrollerFn())
+        .then(() => updateFloatingButtonState())
+        .catch((err) => console.error("NetAcad AutoAnswer: runCourseScroller error:", err));
       updateFloatingButtonState();
       sendResponse({ success: true });
     } else {

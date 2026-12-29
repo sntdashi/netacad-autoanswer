@@ -21,9 +21,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const MODEL_PRESETS = {
     gemini: [
-      { value: "gemini-3.6-flash",       label: "gemini-3.6-flash (default)" },
+      { value: "gemini-3.5-flash-lite",  label: "gemini-3.5-flash-lite (default)" },
       { value: "gemini-3.5-flash",       label: "gemini-3.5-flash" },
-      { value: "gemini-3.5-flash-lite",  label: "gemini-3.5-flash-lite" },
+      { value: "gemini-3.6-flash",       label: "gemini-3.6-flash" },
       { value: "gemini-3.1-pro-preview", label: "gemini-3.1-pro-preview" },
     ],
     groq: [
@@ -46,9 +46,9 @@ document.addEventListener("DOMContentLoaded", () => {
       { value: "claude-opus-4-8",          label: "claude-opus-4.8" },
     ],
     openrouter: [
-      { value: "inception/mercury-decide:free",      label: "mercury-decide:free (Decision Model)" },
-      { value: "inception/mercury-decide",           label: "mercury-decide (Decision Model)" },
       { value: "google/gemini-2.5-flash",           label: "gemini-2.5-flash (default)" },
+      { value: "inception/mercury-decide:free",     label: "mercury-decide:free (Decision Model)" },
+      { value: "inception/mercury-decide",          label: "mercury-decide (Decision Model)" },
       { value: "openai/gpt-4o-mini",                label: "gpt-4o-mini" },
       { value: "anthropic/claude-3.7-sonnet",       label: "claude-3.7-sonnet" },
       { value: "meta-llama/llama-3.3-70b-instruct", label: "llama-3.3-70b" },
@@ -167,18 +167,66 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // Broadcast a message to all frames in the active tab and collect responses
+  function sendToAllFrames(tabId, msg, onDone) {
+    if (chrome.webNavigation && typeof chrome.webNavigation.getAllFrames === "function") {
+      chrome.webNavigation.getAllFrames({ tabId }, (frames) => {
+        if (chrome.runtime.lastError || !frames || frames.length === 0) {
+          chrome.tabs.sendMessage(tabId, msg, (res) => {
+            if (chrome.runtime.lastError) onDone([], chrome.runtime.lastError.message);
+            else onDone(res ? [res] : [], null);
+          });
+          return;
+        }
+        const responses = [];
+        let pending = frames.length;
+        let lastErr = null;
+        frames.forEach((frame) => {
+          chrome.tabs.sendMessage(tabId, msg, { frameId: frame.frameId }, (res) => {
+            if (chrome.runtime.lastError) {
+              lastErr = chrome.runtime.lastError.message;
+            } else if (res) {
+              responses.push(res);
+            }
+            pending--;
+            if (pending === 0) {
+              onDone(responses, responses.length === 0 ? lastErr : null);
+            }
+          });
+        });
+      });
+    } else {
+      chrome.tabs.sendMessage(tabId, msg, (res) => {
+        if (chrome.runtime.lastError) onDone([], chrome.runtime.lastError.message);
+        else onDone(res ? [res] : [], null);
+      });
+    }
+  }
+
   function pollTabStatus() {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       if (!tabs.length || !tabs[0].id) return;
-      chrome.tabs.sendMessage(tabs[0].id, { action: "getStatus" }, (res) => {
-        if (chrome.runtime.lastError || !res) return;
+      sendToAllFrames(tabs[0].id, { action: "getStatus" }, (responses) => {
+        if (!responses || responses.length === 0) return;
         const textEl = document.getElementById("popupStatusText");
         const dotEl = document.getElementById("popupStatusDot");
         const badgeEl = document.getElementById("popupStatusBadge");
         if (!textEl || !dotEl) return;
 
-        if (res.isAutoRunning) {
-          if (res.isPaused) {
+        // Aggregate across all frames (quiz may run inside an iframe)
+        const isAutoRunning = responses.some((r) => r.isAutoRunning);
+        const isScrollRunning = responses.some((r) => r.isScrollRunning);
+        const isPaused = responses.some((r) => r.isPaused);
+        const scrollFrame = responses.find((r) => r.isScrollRunning) || {};
+        const scrollCurrent = scrollFrame.scrollCurrent || 0;
+        const scrollTotal = scrollFrame.scrollTotal || 0;
+
+        if (pauseBtn) {
+          pauseBtn.textContent = isPaused ? "Resume" : "Pause";
+        }
+
+        if (isAutoRunning) {
+          if (isPaused) {
             textEl.textContent = "Auto-Pilot Paused";
             if (badgeEl) badgeEl.style.color = "#92400e";
             dotEl.style.background = "#92400e";
@@ -187,10 +235,11 @@ document.addEventListener("DOMContentLoaded", () => {
             if (badgeEl) badgeEl.style.color = "#177245";
             dotEl.style.background = "#177245";
           }
-        } else if (res.isScrollRunning) {
-          textEl.textContent = "Course Scroller Active";
-          if (badgeEl) badgeEl.style.color = "#177245";
-          dotEl.style.background = "#177245";
+        } else if (isScrollRunning) {
+          const progress = scrollCurrent > 0 && scrollTotal > 0 ? ` (${scrollCurrent}/${scrollTotal})` : "";
+          textEl.textContent = isPaused ? `Scroller Paused${progress}` : `Course Scroller Active${progress}`;
+          if (badgeEl) badgeEl.style.color = isPaused ? "#92400e" : "#177245";
+          dotEl.style.background = isPaused ? "#92400e" : "#177245";
         } else {
           textEl.textContent = "Ready";
           if (badgeEl) badgeEl.style.color = "#b9cce0";
@@ -212,18 +261,19 @@ document.addEventListener("DOMContentLoaded", () => {
     if (duration > 0) statusTimer = setTimeout(() => (statusDiv.textContent = ""), duration);
   }
 
-  // ── Send message to active tab content script ──
+  // ── Send message to active tab content scripts (all frames) ──
   function sendToTab(msg, onResponse) {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       if (!tabs.length || !tabs[0].id) {
         setStatus("No active tab found. Open a NetAcad page and try again.", "#8f1d14");
         return;
       }
-      chrome.tabs.sendMessage(tabs[0].id, msg, (res) => {
-        if (chrome.runtime.lastError) {
-          setStatus(`Could not reach the NetAcad tab. Reload the page and try again. (${chrome.runtime.lastError.message})`, "#8f1d14");
+      sendToAllFrames(tabs[0].id, msg, (responses, err) => {
+        if (err && responses.length === 0) {
+          setStatus(`Could not reach the NetAcad tab. Reload the page and try again. (${err})`, "#8f1d14");
         } else if (onResponse) {
-          onResponse(res);
+          const best = responses.find((r) => r && r.success) || responses[0] || { success: false, error: "No NetAcad quiz frame found on this page." };
+          onResponse(best);
         }
       });
     });
