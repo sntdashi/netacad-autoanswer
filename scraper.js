@@ -153,35 +153,27 @@ async function scrapeData(currentAttempt = 1) {
       return false;
     }
 
-    // --- Shadow DOM Traversal ---
+    // --- Deep Recursive Shadow DOM Traversal (finds mcq-view at ANY nesting depth, not just fixed block-view path) ---
     let mcqViewElements = [];
     let earlyExitReason = "";
 
     try {
-      const appRoot = document.querySelector("app-root");
-      if (appRoot && appRoot.shadowRoot) {
-        const pageView = appRoot.shadowRoot.querySelector("page-view");
-        if (pageView && pageView.shadowRoot) {
-          const articleViews = pageView.shadowRoot.querySelectorAll("article-view");
-          if (articleViews && articleViews.length > 0) {
-            articleViews.forEach((articleView) => {
-              if (articleView.shadowRoot) {
-                articleView.shadowRoot.querySelectorAll("block-view").forEach((blockView) => {
-                  if (blockView.shadowRoot) {
-                    const mcqView = blockView.shadowRoot.querySelector("mcq-view");
-                    if (mcqView) mcqViewElements.push(mcqView);
-                    const omv = blockView.shadowRoot.querySelector("object-matching-view");
-                    if (omv) mcqViewElements.push(omv);
-                    const fbv = blockView.shadowRoot.querySelector("fill-blank-view");
-                    if (fbv) mcqViewElements.push(fbv);
-                  }
-                });
-              }
-            });
-            if (mcqViewElements.length === 0) earlyExitReason = "No mcq-view or object-matching-view inside article-view(s).";
-          } else earlyExitReason = "No article-view elements inside page-view.";
-        } else earlyExitReason = "page-view not found or has no shadowRoot.";
-      } else earlyExitReason = "app-root not found or has no shadowRoot.";
+      const getRootsFn = resolveFn("getShadowRoots");
+      const allRoots = [document, ...(getRootsFn ? getRootsFn(document) : [])];
+      const seenEls = new Set();
+      for (const root of allRoots) {
+        try {
+          root.querySelectorAll("mcq-view, object-matching-view, fill-blank-view").forEach((el) => {
+            if (!seenEls.has(el)) {
+              seenEls.add(el);
+              mcqViewElements.push(el);
+            }
+          });
+        } catch (_) {}
+      }
+      if (mcqViewElements.length === 0) {
+        earlyExitReason = "No mcq-view, object-matching-view, or fill-blank-view found in any Shadow DOM root.";
+      }
     } catch (e) {
       earlyExitReason = "Exception during shadow DOM traversal.";
       console.error(`NetAcad Scraper: ${earlyExitReason}`, e);
@@ -370,28 +362,20 @@ async function waitForNextQuestionOrFinalPage(previousQuestionSnippet, timeoutMs
     if (detectResultFn && detectResultFn()) return "quiz_result";
     if (detectFinalFn && detectFinalFn()) return "final_submit";
 
-    // Look for any mcq-view with a different question text
+    // Look for any mcq-view / object-matching-view at ANY Shadow DOM depth with a different question text
     try {
-      const appRoot = document.querySelector("app-root");
-      if (appRoot && appRoot.shadowRoot) {
-        const pageView = appRoot.shadowRoot.querySelector("page-view");
-        if (pageView && pageView.shadowRoot) {
-          const articleViews = pageView.shadowRoot.querySelectorAll("article-view");
-          for (const av of articleViews) {
-            if (!av.shadowRoot) continue;
-            for (const bv of av.shadowRoot.querySelectorAll("block-view")) {
-              if (!bv.shadowRoot) continue;
-              const mcq = bv.shadowRoot.querySelector("mcq-view, object-matching-view");
-              if (!mcq || !mcq.shadowRoot) continue;
-              // Check that this question text looks different from what we just answered
-              const questionEl = mcq.shadowRoot.querySelector(
-                "div.component__body-inner.mcq__body-inner, div.component__body, .mcq__prompt, .prompt"
-              );
-              const currentSnippet = (questionEl ? questionEl.innerText : "").trim().slice(0, 80);
-              if (currentSnippet && currentSnippet !== previousQuestionSnippet) {
-                return "new_question";
-              }
-            }
+      const getRootsFn = resolveFn("getShadowRoots");
+      const allRoots = [document, ...(getRootsFn ? getRootsFn(document) : [])];
+      for (const root of allRoots) {
+        const mcqs = root.querySelectorAll("mcq-view, object-matching-view, fill-blank-view");
+        for (const mcq of mcqs) {
+          if (!mcq || !mcq.shadowRoot) continue;
+          const questionEl = mcq.shadowRoot.querySelector(
+            "div.component__body-inner.mcq__body-inner, div.component__body, .mcq__prompt, .prompt"
+          );
+          const currentSnippet = (questionEl ? questionEl.innerText : (mcq.shadowRoot.textContent || "")).trim().slice(0, 80);
+          if (currentSnippet && currentSnippet !== previousQuestionSnippet) {
+            return "new_question";
           }
         }
       }
@@ -448,26 +432,19 @@ async function runAutonomousLoop() {
         break;
       }
 
-      // Capture current question snippet for DOM-readiness & stuck-loop detection
+      // Capture current question snippet (deep recursive Shadow DOM search)
       let currentQuestionSnippet = "";
       try {
-        const appRoot = document.querySelector("app-root");
-        if (appRoot && appRoot.shadowRoot) {
-          const pageView = appRoot.shadowRoot.querySelector("page-view");
-          if (pageView && pageView.shadowRoot) {
-            const firstMcq = pageView.shadowRoot.querySelector("article-view");
-            if (firstMcq && firstMcq.shadowRoot) {
-              const firstBv = firstMcq.shadowRoot.querySelector("block-view");
-              if (firstBv && firstBv.shadowRoot) {
-                const mcq = firstBv.shadowRoot.querySelector("mcq-view, object-matching-view");
-                if (mcq && mcq.shadowRoot) {
-                  const qEl = mcq.shadowRoot.querySelector(
-                    "div.component__body-inner.mcq__body-inner, div.component__body, .mcq__prompt, .prompt"
-                  );
-                  currentQuestionSnippet = (qEl ? qEl.innerText : "").trim().slice(0, 80);
-                }
-              }
-            }
+        const getRootsFn = resolveFn("getShadowRoots");
+        const allRoots = [document, ...(getRootsFn ? getRootsFn(document) : [])];
+        for (const root of allRoots) {
+          const mcq = root.querySelector("mcq-view, object-matching-view, fill-blank-view");
+          if (mcq && mcq.shadowRoot) {
+            const qEl = mcq.shadowRoot.querySelector(
+              "div.component__body-inner.mcq__body-inner, div.component__body, .mcq__prompt, .prompt"
+            );
+            currentQuestionSnippet = (qEl ? qEl.innerText : (mcq.shadowRoot.textContent || "")).trim().slice(0, 80);
+            if (currentQuestionSnippet) break;
           }
         }
       } catch (_) {}
