@@ -443,11 +443,18 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === "performTopFrameToCAdvance") {
     const navFn = resolveFn("navigateToFirstIncompleteLevel3Item");
     const fallbackNavFn = resolveFn("navigateToNextSubModule");
-    let res = navFn ? navFn(request.visitedTopics || []) : { navigated: false, title: null, hasToC: false };
-    if ((!res || !res.navigated) && fallbackNavFn) {
-      res = fallbackNavFn(request.visitedTopics || []);
-    }
-    sendResponse(res || { navigated: false, title: null, hasToC: false });
+    (async () => {
+      try {
+        let res = navFn ? await navFn(request.visitedTopics || []) : { navigated: false, title: null, hasToC: false };
+        if ((!res || !res.navigated) && fallbackNavFn) {
+          res = await fallbackNavFn(request.visitedTopics || []);
+        }
+        sendResponse(res || { navigated: false, title: null, hasToC: false });
+      } catch (err) {
+        console.error("NetAcad AutoAnswer: performTopFrameToCAdvance error:", err);
+        sendResponse({ navigated: false, title: null, hasToC: false });
+      }
+    })();
     return true;
   }
 

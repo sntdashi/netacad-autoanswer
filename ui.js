@@ -997,50 +997,174 @@ function isTocItemCompleted(item) {
   return false;
 }
 
+// --- Find and click the right-edge curriculum Next (>) button ---
+function clickCurriculumNextButton() {
+  const roots = [document, ...(typeof getShadowRoots === "function" ? getShadowRoots(document) : [])];
+  const candidates = [];
+
+  for (const root of roots) {
+    try {
+      // 1. Attribute/class-based Next buttons
+      const attrBtns = Array.from(
+        root.querySelectorAll(
+          "button[aria-label*='next' i], a[aria-label*='next' i], button[title*='next' i], [class*='next-page'], [class*='nav-next'], [class*='next-btn'], [data-testid*='next' i]"
+        )
+      );
+      candidates.push(...attrBtns);
+
+      // 2. Geometric fallback: NetAcad's green '>' button pinned to the right edge of the curriculum pane
+      const allBtns = Array.from(root.querySelectorAll("button, a, [role='button']"));
+      for (const btn of allBtns) {
+        if (btn.disabled || btn.offsetParent === null) continue;
+        const rect = btn.getBoundingClientRect();
+        if (
+          rect.width >= 18 && rect.width <= 70 &&
+          rect.height >= 24 && rect.height <= 90 &&
+          rect.right >= window.innerWidth - 90 &&
+          rect.top >= 120 &&
+          rect.bottom <= window.innerHeight - 100
+        ) {
+          const text = (btn.innerText || "").trim();
+          // Right-edge chevron button has empty text or just '>' / chevron icon
+          if (!text || text === ">" || text === "›" || text === "→") {
+            candidates.push(btn);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  const seen = new Set();
+  for (const btn of candidates) {
+    if (!btn || seen.has(btn)) continue;
+    seen.add(btn);
+    if (btn.disabled || btn.getAttribute("aria-disabled") === "true" || btn.offsetParent === null) continue;
+    const label = (btn.innerText || btn.getAttribute("aria-label") || btn.title || "").toLowerCase();
+    // Avoid quiz-internal "Next Question" or sidebar buttons
+    if (label.includes("question") || label.includes("quiz") || label.includes("prev") || label.includes("back")) continue;
+    const rect = btn.getBoundingClientRect();
+    if (rect.left < 280) continue; // skip left sidebar buttons
+
+    console.log(`NetAcad Navigation: Clicking curriculum Next (>) button ("${label || "right-edge chevron"}")`);
+    dispatchFullClickSequence(btn);
+    return true;
+  }
+
+  return false;
+}
+
+// --- Expand collapsed Module & Section accordions inside Course Outline sidebar ---
+async function expandIncompleteTocSections() {
+  const roots = [document, ...(typeof getShadowRoots === "function" ? getShadowRoots(document) : [])];
+  let expandedAny = false;
+
+  for (const root of roots) {
+    try {
+      const tocContainer =
+        root.querySelector("app-course-outline") ||
+        root.querySelector("[class*='course-outline']") ||
+        root.querySelector("[class*='sidebar']") ||
+        root.querySelector("aside") ||
+        root.querySelector("nav");
+
+      const scope = tocContainer || root;
+
+      // 1. Standard aria-expanded="false" or .collapsed toggles inside ToC sidebar
+      const toggleBtns = Array.from(
+        scope.querySelectorAll(
+          "[aria-expanded='false'], .collapsed, .accordion-toggle, .expand-btn, [class*='expand'], [class*='chevron']"
+        )
+      );
+
+      for (const btn of toggleBtns) {
+        try {
+          if (btn.disabled || btn.offsetParent === null) continue;
+          const rect = btn.getBoundingClientRect();
+          // Must be in the left sidebar area (x < 450)
+          if (rect.left > 450) continue;
+          const txt = (btn.innerText || btn.getAttribute("aria-label") || "").toLowerCase();
+          if (txt.includes("final exam") || txt.includes("pcap") || txt.includes("survey") || txt.includes("certification")) continue;
+
+          // Only expand if it looks collapsed (aria-expanded="false" or collapsed class or incomplete module/section)
+          const isCollapsed =
+            btn.getAttribute("aria-expanded") === "false" ||
+            btn.classList.contains("collapsed") ||
+            (btn.getAttribute("aria-label") || "").toLowerCase().includes("expand");
+          if (isCollapsed) {
+            btn.click();
+            expandedAny = true;
+          }
+        } catch (_) {}
+      }
+
+      // 2. NetAcad Module / Section headers with incomplete ratio (e.g. "2.2. Collision... 0/4" or "Module 3: VLANs")
+      const rows = Array.from(scope.querySelectorAll("button, li, [role='button'], [role='treeitem'], div"));
+      for (const row of rows) {
+        try {
+          if (row.offsetParent === null) continue;
+          const rect = row.getBoundingClientRect();
+          if (rect.left > 420 || rect.height > 90 || rect.height < 18) continue;
+          const txt = (row.innerText || "").trim();
+          if (!txt || txt.length > 160) continue;
+          const lower = txt.toLowerCase();
+          if (lower.includes("final exam") || lower.includes("pcap") || lower.includes("survey") || lower.includes("checkpoint exam")) continue;
+
+          const isModuleHeader = /^module\s+\d+/i.test(txt);
+          const isIncompleteSection = /^\d+\.\d+\.?\s/.test(txt) && !isTocItemCompleted(row);
+
+          if ((isModuleHeader || isIncompleteSection) && row.getAttribute("aria-expanded") === "false") {
+            row.click();
+            expandedAny = true;
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  if (expandedAny) {
+    // Wait for Angular/React to render newly expanded ToC children
+    await new Promise((r) => setTimeout(r, 350));
+  }
+  return expandedAny;
+}
+
 // --- Parse 3-Level Table of Contents in Strict Sequential Top-to-Bottom Order ---
 function parseThreeLevelCourseToC() {
   const roots = [document, ...(typeof getShadowRoots === "function" ? getShadowRoots(document) : [])];
   const allSubTopics = [];
 
   roots.forEach((root) => {
-    // 1. Expand all collapsed accordions in the ToC sidebar only
+    // Query all candidate ToC items in strict DOM document order (including buttons/divs used by NetAcad Course Outline)
     const tocContainer =
       root.querySelector("app-course-outline") ||
       root.querySelector("[class*='course-outline']") ||
       root.querySelector("[class*='sidebar']") ||
-      root.querySelector("nav");
+      root.querySelector("aside");
 
-    const expandScope = tocContainer || root;
-    const expandButtons = Array.from(
-      expandScope.querySelectorAll(
-        ".accordion-toggle, .expand-btn, [class*='expand'], [class*='accordion']"
-      )
-    ).filter((btn) => btn.getAttribute("aria-expanded") === "false" || btn.classList.contains("collapsed"));
-
-    expandButtons.forEach((btn) => {
-      try {
-        btn.click();
-      } catch (_) {}
-    });
-
-    // 2. Query all candidate ToC items in strict DOM document order
+    const queryScope = tocContainer || root;
     const items = Array.from(
-      root.querySelectorAll(
-        "app-course-outline-item, li, .tree-node, .subtopic-item, .topic-item, .section-item, [class*='outline-item'], [class*='subtopic'], [class*='tree-item'], [class*='leaf'], [class*='topic']"
+      queryScope.querySelectorAll(
+        "app-course-outline-item, li, button, a, [role='treeitem'], [role='listitem'], .tree-node, .subtopic-item, .topic-item, .section-item, [class*='outline-item'], [class*='subtopic'], [class*='tree-item'], [class*='leaf'], [class*='topic']"
       )
     );
 
     items.forEach((item, index) => {
+      if (item.offsetParent === null) return;
+      const rect = item.getBoundingClientRect();
+      // Keep strictly to the left Course Outline sidebar (avoid matching headings in main content pane)
+      if (rect.left > 450 || rect.height > 120) return;
+
       const text = (item.innerText || item.textContent || "").trim();
       if (!text) return;
 
       const firstLine = text.split("\n")[0].trim();
       const lowerFirst = firstLine.toLowerCase();
 
-      // Exclude Final Exam, PCAP, and End of Course Survey items
+      // Exclude Final Exam, Checkpoint Exam, PCAP, and End of Course Survey items
       if (
         lowerFirst.includes("pcap") ||
         lowerFirst.includes("final exam") ||
+        lowerFirst.includes("checkpoint exam") ||
         lowerFirst.includes("survey") ||
         lowerFirst.includes("certification")
       ) {
@@ -1060,6 +1184,7 @@ function parseThreeLevelCourseToC() {
           index,
           title,
           isCompleted,
+          isLevel3: isLevel3Pattern,
           element: item,
         });
       }
@@ -1074,9 +1199,13 @@ function parseThreeLevelCourseToC() {
 }
 
 // --- Navigate to First Incomplete Section in Strict Top-to-Bottom Order ---
-function navigateToFirstIncompleteLevel3Item(visitedTitles = []) {
+async function navigateToFirstIncompleteLevel3Item(visitedTitles = []) {
   const visitedSet = new Set(Array.isArray(visitedTitles) ? visitedTitles : Array.from(visitedTitles || []));
-  const { allSubTopics, incompleteSubTopics } = parseThreeLevelCourseToC();
+
+  // First expand any collapsed modules/sections in the Course Outline sidebar
+  await expandIncompleteTocSections();
+
+  let { allSubTopics, incompleteSubTopics } = parseThreeLevelCourseToC();
 
   if (allSubTopics.length > 0) {
     const doneCount = allSubTopics.filter((t) => t.isCompleted).length;
@@ -1084,18 +1213,33 @@ function navigateToFirstIncompleteLevel3Item(visitedTitles = []) {
   }
 
   // Filter out topics already visited in this scroller session so we never loop forever on an Activity widget
-  const unvisitedIncomplete = incompleteSubTopics.filter((t) => !visitedSet.has(t.title));
+  let unvisitedIncomplete = incompleteSubTopics.filter((t) => !visitedSet.has(t.title));
 
-  // Prefer leaf Level-3 topics (e.g. 2.1.1) before Level-2 section headers (e.g. 2.1)
-  const nextTarget =
-    unvisitedIncomplete.find((t) => /^\d+\.\d+\.\d+/.test(t.title)) ||
-    unvisitedIncomplete[0] ||
-    null;
+  // Prefer leaf Level-3 topics (e.g. 2.2.1) before Level-2 section headers (e.g. 2.2)
+  let nextLeaf = unvisitedIncomplete.find((t) => t.isLevel3);
 
-  if (nextTarget) {
-    console.log(`NetAcad ToC Navigation: Advancing to UNDONE topic: "${nextTarget.title}"`);
-    dispatchFullClickSequence(nextTarget.element);
-    return { navigated: true, title: nextTarget.title, hasToC: true };
+  // If no leaf Level-3 is visible yet, click the first incomplete Level-2 section to expand it, then re-parse!
+  if (!nextLeaf && unvisitedIncomplete.length > 0) {
+    const nextSection = unvisitedIncomplete[0];
+    console.log(`NetAcad ToC Navigation: Expanding incomplete section "${nextSection.title}"...`);
+    const clickTarget = nextSection.element.querySelector("button, a") || nextSection.element;
+    dispatchFullClickSequence(clickTarget);
+    await new Promise((r) => setTimeout(r, 400));
+
+    const refreshed = parseThreeLevelCourseToC();
+    const refreshedUnvisited = refreshed.incompleteSubTopics.filter((t) => !visitedSet.has(t.title));
+    nextLeaf = refreshedUnvisited.find((t) => t.isLevel3);
+    if (!nextLeaf) {
+      // Clicking the section itself may have navigated directly to its first page
+      return { navigated: true, title: nextSection.title, hasToC: true };
+    }
+  }
+
+  if (nextLeaf) {
+    console.log(`NetAcad ToC Navigation: Advancing to UNDONE topic: "${nextLeaf.title}"`);
+    const clickTarget = nextLeaf.element.querySelector("a, button") || nextLeaf.element;
+    dispatchFullClickSequence(clickTarget);
+    return { navigated: true, title: nextLeaf.title, hasToC: true };
   }
 
   if (allSubTopics.length === 0) {
@@ -1103,31 +1247,20 @@ function navigateToFirstIncompleteLevel3Item(visitedTitles = []) {
     return { navigated: false, title: null, hasToC: false };
   }
 
-  console.log("NetAcad ToC Navigation: All unvisited course sections & topics are completed!");
+  console.log("NetAcad ToC Navigation: All unvisited visible ToC topics are completed!");
   return { navigated: false, title: null, hasToC: true };
 }
 
-// --- Strictly ToC-Based Module Navigation ---
-function navigateToNextSubModule(visitedTitles = []) {
-  const res = navigateToFirstIncompleteLevel3Item(visitedTitles);
+// --- ToC + Right-Edge Chevron Fallback Module Navigation ---
+async function navigateToNextSubModule(visitedTitles = []) {
+  const res = await navigateToFirstIncompleteLevel3Item(visitedTitles);
   if (res && res.navigated) return res;
 
-  // Fallback: click the green Next chevron button (>) on the curriculum player if present
-  const roots = [document, ...(typeof getShadowRoots === "function" ? getShadowRoots(document) : [])];
-  for (const root of roots) {
-    const nextBtns = Array.from(
-      root.querySelectorAll(
-        "button[aria-label*='Next' i], button[title*='Next' i], [class*='next-page'], [class*='nav-next'], button.next"
-      )
-    );
-    for (const btn of nextBtns) {
-      if (btn.disabled || btn.offsetParent === null) continue;
-      const txt = (btn.innerText || btn.getAttribute("aria-label") || "").toLowerCase();
-      if (txt.includes("question") || txt.includes("quiz")) continue;
-      dispatchFullClickSequence(btn);
-      return { navigated: true, title: null, hasToC: res ? res.hasToC : false };
-    }
+  // Fallback: click the green Next chevron button (>) on the right edge of the curriculum player
+  if (clickCurriculumNextButton()) {
+    return { navigated: true, title: null, hasToC: res ? res.hasToC : false };
   }
+
   return res;
 }
 
@@ -1900,6 +2033,8 @@ const exportsList = {
   autoScrollModulePage,
   isTocItemCompleted,
   parseThreeLevelCourseToC,
+  expandIncompleteTocSections,
+  clickCurriculumNextButton,
   navigateToFirstIncompleteLevel3Item,
   navigateToNextSubModule,
   autoSelectOptionsInDom,

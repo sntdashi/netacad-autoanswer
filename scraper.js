@@ -620,11 +620,11 @@ async function runCourseScrollerLoop() {
 
         if (!isCourseScrollerRunning) break;
 
-        // 4. Instant ToC Advancement to next incomplete section (with cross-frame top-ToC fallback)
+        // 4. Instant ToC Advancement to next incomplete section (with async expand + cross-frame top-ToC + right-edge '>' fallback)
         const navFn = resolveFn("navigateToFirstIncompleteLevel3Item");
         const fallbackNavFn = resolveFn("navigateToNextSubModule");
 
-        let navResult = navFn ? navFn(visitedTopics) : { navigated: false, title: null, hasToC: false };
+        let navResult = navFn ? await navFn(visitedTopics) : { navigated: false, title: null, hasToC: false };
         if (typeof navResult === "boolean") {
           navResult = { navigated: navResult, title: null, hasToC: true };
         }
@@ -645,7 +645,7 @@ async function runCourseScrollerLoop() {
         }
 
         if (!navResult.navigated && fallbackNavFn) {
-          const fb = fallbackNavFn(visitedTopics);
+          const fb = await fallbackNavFn(visitedTopics);
           navResult = typeof fb === "boolean" ? { navigated: fb, title: null, hasToC: false } : fb;
         }
 
