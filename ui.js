@@ -955,42 +955,95 @@ async function autoScrollModulePage() {
 function isTocItemCompleted(item) {
   if (!item) return false;
 
-  const itemText = (item.innerText || item.textContent || "").trim();
+  // Walk up to the row container if `item` is an inner <a>/<span>/<button> so we don't miss sibling checkmark icons or X/Y ratios
+  let row = item;
+  for (let depth = 0; depth < 3 && row && row.parentElement; depth++) {
+    const parent = row.parentElement;
+    const pRect = parent.getBoundingClientRect ? parent.getBoundingClientRect() : null;
+    if (pRect && pRect.height <= 95 && pRect.width <= 460) {
+      const pTag = (parent.tagName || "").toLowerCase();
+      if (pTag === "li" || pTag === "app-course-outline-item" || parent.getAttribute("role") === "treeitem" || parent.getAttribute("role") === "listitem") {
+        row = parent;
+        break;
+      }
+      // Also include immediate wrapper div if it holds a fraction X/Y or checkmark SVG
+      const pText = (parent.innerText || "").trim();
+      if (/^\d+\.\d+/.test(pText) && pText.length < 180) {
+        row = parent;
+      }
+    }
+  }
 
-  // 1. ABSOLUTE TRUTH: Fraction Ratio (e.g. "0/5", "3/10", "10/10", "11/11")
+  const itemText = (row.innerText || row.textContent || "").trim();
+
+  // 1. ABSOLUTE TRUTH: Percentage (e.g., "100%" on Module headers)
+  const pctMatch = itemText.match(/(\d+)\s*%/);
+  if (pctMatch) {
+    const pct = parseInt(pctMatch[1], 10);
+    if (pct >= 100) return true;
+    if (pct < 100) return false;
+  }
+
+  // 2. ABSOLUTE TRUTH: Fraction Ratio (e.g. "0 / 5", "3/10", "8 / 8", "11/11")
   const fractionMatch = itemText.match(/(\d+)\s*\/\s*(\d+)/);
   if (fractionMatch) {
     const current = parseInt(fractionMatch[1], 10);
     const total = parseInt(fractionMatch[2], 10);
     if (total > 0) {
-      // If current count is less than total, it is UNDONE (incomplete)
-      if (current < total) return false;
-      // If current count equals or exceeds total, it is DONE (completed)
-      if (current >= total) return true;
+      return current >= total;
     }
   }
 
-  // 2. SECONDARY TRUTH: Explicit Completion Classes on element
-  const classListStr = (item.className || "").toString().toLowerCase();
-  if (classListStr.includes("is-completed") || classListStr.includes("status-done")) {
+  // 3. SECONDARY TRUTH: Explicit Completion Classes / aria-label on row or children
+  const classListStr = (row.className || "").toString().toLowerCase();
+  if (
+    classListStr.includes("is-completed") ||
+    classListStr.includes("completed") ||
+    classListStr.includes("status-done")
+  ) {
     return true;
   }
 
-  // 3. TERTIARY TRUTH: Explicit Green Checkmark Icons (only if no 0/X fraction was present)
-  const greenCheckIcon = item.querySelector(
-    "svg.green, .green-check, .icon-check, .completed-icon, .fa-check-circle, [data-icon='check-circle'], mat-icon[fonticon='check']"
+  const ariaStr = (row.getAttribute("aria-label") || "").toLowerCase();
+  if (ariaStr.includes("completed") || ariaStr.includes("complete")) {
+    return true;
+  }
+
+  // 4. TERTIARY TRUTH: Explicit Green Checkmark Icons inside row
+  const greenCheckIcon = row.querySelector(
+    "svg.green, .green-check, .icon-check, .completed-icon, .fa-check-circle, [data-icon='check-circle'], mat-icon[fonticon='check'], [class*='complete'][class*='icon'], [class*='check'][class*='green'], [aria-label*='completed' i]"
   );
   if (greenCheckIcon && !itemText.includes("0/")) return true;
 
-  // 4. SVG fill color check (#10b981, #059669, #22c55e)
-  const svgs = item.querySelectorAll("svg");
+  // 5. SVG fill/stroke/computed color check (NetAcad green checkmarks: #10b981, #059669, #22c55e, #6abf4b, #4caf50, rgb(106, 191, 75), etc.)
+  const svgs = row.querySelectorAll("svg, path, circle");
   for (const svg of svgs) {
     const fill = (svg.getAttribute("fill") || "").toLowerCase();
+    const stroke = (svg.getAttribute("stroke") || "").toLowerCase();
     const style = (svg.getAttribute("style") || "").toLowerCase();
+    const combined = `${fill} ${stroke} ${style}`;
     if (
-      fill.includes("#10b981") || fill.includes("#059669") || fill.includes("#22c55e") || style.includes("#10b981")
+      combined.includes("#10b981") ||
+      combined.includes("#059669") ||
+      combined.includes("#22c55e") ||
+      combined.includes("#6abf4b") ||
+      combined.includes("#4caf50") ||
+      combined.includes("#177245") ||
+      combined.includes("green")
     ) {
       if (!itemText.includes("0/")) return true;
+    }
+    // Check computed color on SVG checkmark paths (green channel strongly dominant)
+    if (svg.tagName && svg.tagName.toLowerCase() === "svg") {
+      try {
+        const cs = window.getComputedStyle(svg);
+        const col = (cs.fill && cs.fill !== "none" ? cs.fill : cs.color) || "";
+        const rgb = col.match(/rgb\(\s*(\d+),\s*(\d+),\s*(\d+)/);
+        if (rgb) {
+          const r = parseInt(rgb[1], 10), g = parseInt(rgb[2], 10), b = parseInt(rgb[3], 10);
+          if (g > 120 && g > r + 25 && g > b + 25) return true;
+        }
+      } catch (_) {}
     }
   }
 
@@ -1053,9 +1106,38 @@ function clickCurriculumNextButton() {
   return false;
 }
 
-// --- Expand collapsed Module & Section accordions inside Course Outline sidebar ---
+// --- Click Quiz "Start" / "Take Quiz" / "Begin" button if the quiz starts on an intro screen ---
+function clickQuizStartButtonIfPresent() {
+  const roots = [document, ...(typeof getShadowRoots === "function" ? getShadowRoots(document) : [])];
+  const START_RE = /^(start|start quiz|take quiz|begin|begin quiz|attempt quiz|continue|resume quiz|launch|mulai)$/i;
+
+  for (const root of roots) {
+    try {
+      const btns = Array.from(root.querySelectorAll("button, a[role='button'], a.btn, [class*='start'] button, [class*='quiz'] button"));
+      for (const btn of btns) {
+        if (btn.disabled || btn.offsetParent === null) continue;
+        const rect = btn.getBoundingClientRect();
+        if (rect.left < 280) continue; // never click sidebar buttons
+        const text = (btn.innerText || btn.getAttribute("aria-label") || "").trim();
+        if (!text || text.length > 40) continue;
+        const lower = text.toLowerCase();
+        if (lower.includes("final exam") || lower.includes("checkpoint exam") || lower.includes("survey")) continue;
+
+        if (START_RE.test(text)) {
+          console.log(`NetAcad Quiz Auto-Start: Clicking "${text}" button...`);
+          dispatchFullClickSequence(btn);
+          return true;
+        }
+      }
+    } catch (_) {}
+  }
+  return false;
+}
+
+// --- Expand ONLY the first incomplete Module (Level 1) and first incomplete Section (Level 2) like a waterfall ---
 async function expandIncompleteTocSections() {
   const roots = [document, ...(typeof getShadowRoots === "function" ? getShadowRoots(document) : [])];
+  const SKIP_RE = /(final exam|checkpoint exam|pcap|survey|certification|course feedback)/i;
   let expandedAny = false;
 
   for (const root of roots) {
@@ -1069,62 +1151,46 @@ async function expandIncompleteTocSections() {
 
       const scope = tocContainer || root;
 
-      // 1. Standard aria-expanded="false" or .collapsed toggles inside ToC sidebar
-      const toggleBtns = Array.from(
-        scope.querySelectorAll(
-          "[aria-expanded='false'], .collapsed, .accordion-toggle, .expand-btn, [class*='expand'], [class*='chevron']"
-        )
-      );
+      // LEVEL 1: Find Module headers ("Module 1: ...", "Module 2: ...", etc.)
+      const allSidebarEls = Array.from(scope.querySelectorAll("button, li, [role='button'], [role='treeitem'], div"));
+      const moduleHeaders = [];
+      const seenModuleTitles = new Set();
 
-      for (const btn of toggleBtns) {
-        try {
-          if (btn.disabled || btn.offsetParent === null) continue;
-          const rect = btn.getBoundingClientRect();
-          // Must be in the left sidebar area (x < 450)
-          if (rect.left > 450) continue;
-          const txt = (btn.innerText || btn.getAttribute("aria-label") || "").toLowerCase();
-          if (txt.includes("final exam") || txt.includes("pcap") || txt.includes("survey") || txt.includes("certification")) continue;
-
-          // Only expand if it looks collapsed (aria-expanded="false" or collapsed class or incomplete module/section)
-          const isCollapsed =
-            btn.getAttribute("aria-expanded") === "false" ||
-            btn.classList.contains("collapsed") ||
-            (btn.getAttribute("aria-label") || "").toLowerCase().includes("expand");
-          if (isCollapsed) {
-            btn.click();
-            expandedAny = true;
-          }
-        } catch (_) {}
+      for (const el of allSidebarEls) {
+        if (el.offsetParent === null) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.left > 420 || rect.height > 110 || rect.height < 20) continue;
+        const txt = (el.innerText || "").trim();
+        if (!txt || txt.length > 160) continue;
+        const firstLine = txt.split("\n")[0].trim();
+        if (!/^module\s+\d+/i.test(firstLine) || SKIP_RE.test(txt)) continue;
+        if (seenModuleTitles.has(firstLine)) continue;
+        seenModuleTitles.add(firstLine);
+        moduleHeaders.push({ title: firstLine, el, fullText: txt });
       }
 
-      // 2. NetAcad Module / Section headers with incomplete ratio (e.g. "2.2. Collision... 0/4" or "Module 3: VLANs")
-      const rows = Array.from(scope.querySelectorAll("button, li, [role='button'], [role='treeitem'], div"));
-      for (const row of rows) {
-        try {
-          if (row.offsetParent === null) continue;
-          const rect = row.getBoundingClientRect();
-          if (rect.left > 420 || rect.height > 90 || rect.height < 18) continue;
-          const txt = (row.innerText || "").trim();
-          if (!txt || txt.length > 160) continue;
-          const lower = txt.toLowerCase();
-          if (lower.includes("final exam") || lower.includes("pcap") || lower.includes("survey") || lower.includes("checkpoint exam")) continue;
+      // Skip Modules already at 100%; expand the FIRST Module that is < 100% if it is collapsed
+      for (const mod of moduleHeaders) {
+        const done = isTocItemCompleted(mod.el);
+        if (done) continue; // 100% done -> skip entire module!
 
-          const isModuleHeader = /^module\s+\d+/i.test(txt);
-          const isIncompleteSection = /^\d+\.\d+\.?\s/.test(txt) && !isTocItemCompleted(row);
+        // Check if this module has a collapsed toggle button (aria-expanded="false" or chevron down button)
+        const toggle =
+          (mod.el.getAttribute("aria-expanded") === "false" ? mod.el : null) ||
+          mod.el.querySelector("[aria-expanded='false'], button[class*='expand'], button[class*='chevron'], button[class*='toggle']") ||
+          (mod.el.parentElement ? mod.el.parentElement.querySelector("[aria-expanded='false']") : null);
 
-          if ((isModuleHeader || isIncompleteSection) && row.getAttribute("aria-expanded") === "false") {
-            row.click();
-            expandedAny = true;
-          }
-        } catch (_) {}
+        if (toggle && toggle.offsetParent !== null) {
+          console.log(`NetAcad Waterfall ToC: Expanding incomplete Level-1 Module "${mod.title}"`);
+          toggle.click();
+          expandedAny = true;
+          await new Promise((r) => setTimeout(r, 400));
+        }
+        break; // Focus on the first incomplete module in waterfall order
       }
     } catch (_) {}
   }
 
-  if (expandedAny) {
-    // Wait for Angular/React to render newly expanded ToC children
-    await new Promise((r) => setTimeout(r, 350));
-  }
   return expandedAny;
 }
 
@@ -1999,8 +2065,11 @@ async function processSingleQuestion(mcqViewElement, index, apiKey, preFetchedAi
       const isAutoPilot = (typeof isAutonomousRunning !== "undefined" && isAutonomousRunning) ||
                           (typeof window !== "undefined" && window.isAutonomousRunning) ||
                           (typeof globalThis !== "undefined" && globalThis.isAutonomousRunning);
-      const shouldAutoSelect = isAutoPilot || stored.autoSelect !== false;
-      const shouldAutoSubmit = isAutoPilot || stored.autoSubmit === true;
+      const isScrollerActive = (typeof isCourseScrollerRunning !== "undefined" && isCourseScrollerRunning) ||
+                               (typeof window !== "undefined" && window.isCourseScrollerRunning) ||
+                               (typeof globalThis !== "undefined" && globalThis.isCourseScrollerRunning);
+      const shouldAutoSelect = isAutoPilot || isScrollerActive || stored.autoSelect !== false;
+      const shouldAutoSubmit = isAutoPilot || isScrollerActive || stored.autoSubmit === true;
 
       if (!isMatching && shouldAutoSelect) {
         await autoSelectOptionsInDom(mcqViewElement, preFetchedAiAnswer);
@@ -2035,6 +2104,7 @@ const exportsList = {
   parseThreeLevelCourseToC,
   expandIncompleteTocSections,
   clickCurriculumNextButton,
+  clickQuizStartButtonIfPresent,
   navigateToFirstIncompleteLevel3Item,
   navigateToNextSubModule,
   autoSelectOptionsInDom,

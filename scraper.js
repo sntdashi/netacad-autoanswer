@@ -577,38 +577,58 @@ async function runCourseScrollerLoop() {
         // Record page data into local storage database
         await recordPageData();
 
-        // 2. Auto-Solve any "Check Your Understanding" / Quiz widgets on page
-        // Handles multi-question pages (up to 10 questions per page)
+        // 2. Auto-Start & Auto-Solve any "Check Your Understanding" / Module Quiz on page
+        // Automatically clicks "Start" if quiz is on an intro screen, then solves all questions -> Submit -> Next -> Final Submit!
+        const startQuizBtnFn = resolveFn("clickQuizStartButtonIfPresent");
+        if (startQuizBtnFn && startQuizBtnFn()) {
+          await waitMsScroller(1200); // wait for quiz questions to render after clicking Start
+        }
+
         const hasQuizFn = resolveFn("detectQuizOrCheckYourUnderstandingOnPage");
         const scrapeFn = resolveFn("scrapeData");
         const detectFinalFn = resolveFn("detectFinalSubmitPage");
+        const confirmFinalFn = resolveFn("confirmAndSubmitFinalAssessment");
+        const detectResultFn = resolveFn("detectQuizResultPage");
         const nextBtnFn = resolveFn("clickNextQuestionButton") || resolveFn("clickNextQuestionTab");
 
         if (hasQuizFn && hasQuizFn() && scrapeFn) {
-          const MAX_QUESTIONS_PER_PAGE = 10;
+          const MAX_QUESTIONS_PER_QUIZ = 30;
           let qStep = 0;
-          while (isCourseScrollerRunning && qStep < MAX_QUESTIONS_PER_PAGE) {
-            // Stop if we hit the final assessment submit page (should not happen in CYU, but guard)
-            if (detectFinalFn && detectFinalFn()) break;
+          while (isCourseScrollerRunning && qStep < MAX_QUESTIONS_PER_QUIZ) {
+            if (detectResultFn && detectResultFn()) {
+              console.log("NetAcad Course Scroller: Quiz Result page reached!");
+              break;
+            }
+            if (detectFinalFn && detectFinalFn()) {
+              console.log("NetAcad Course Scroller: Final quiz submit page reached — confirming!");
+              if (confirmFinalFn) confirmFinalFn();
+              await waitMsScroller(1000);
+              break;
+            }
 
-            await scrapeFn();          // answer + auto-select current question
-            await waitMsScroller(300); // allow selection to register
+            await scrapeFn();          // answer + auto-select + auto-submit current question
+            await waitMsScroller(350); // allow selection & submit to register
 
             if (!isCourseScrollerRunning) break;
 
-            // Try to advance to next question on this page
-            const moved = nextBtnFn ? nextBtnFn() : false;
-            if (!moved) {
-              // No more questions on this page
+            if (detectResultFn && detectResultFn()) break;
+            if (detectFinalFn && detectFinalFn()) {
+              if (confirmFinalFn) confirmFinalFn();
+              await waitMsScroller(1000);
               break;
             }
-            await waitMsScroller(650); // wait for next question to render
+
+            // Try to advance to next question in this quiz
+            const moved = nextBtnFn ? nextBtnFn() : false;
+            if (!moved) {
+              break;
+            }
+            await waitMsScroller(750); // wait for next question to render
             qStep++;
 
-            // Re-check if we still have a quiz — exit if navigated to a different section
             if (!hasQuizFn || !hasQuizFn()) break;
           }
-          console.debug(`NetAcad AutoAnswer: Course Scroller — processed ${qStep + 1} question(s) on CYU page.`);
+          console.debug(`NetAcad AutoAnswer: Course Scroller — processed ${qStep + 1} question(s) on quiz page.`);
         }
 
         // 3. One-Pass Fast Page Scroll

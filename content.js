@@ -459,11 +459,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 
   // ── Course Scroller ──
+  // Run ONLY in the curriculum content frame (app-root) so top-frame ToC and content iframe never fight each other!
   if (request.action === "runCourseScroller") {
     const hasAppRoot = !!document.querySelector("app-root");
-    const tocFn = resolveFn("parseThreeLevelCourseToC");
-    const hasToc = !!(tocFn && (tocFn().allSubTopics || []).length > 0);
-    if (!hasAppRoot && !hasToc) return false;
+    if (!hasAppRoot) return false;
 
     const scrollerFn = resolveFn("runCourseScrollerLoop");
     if (scrollerFn) {
