@@ -280,17 +280,24 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       return false;
     }
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 22000);
+
     fetch(url, {
       method,
       headers,
       body: typeof body === "string" ? body : (body ? JSON.stringify(body) : undefined),
+      signal: controller.signal,
     })
       .then(async (response) => {
+        clearTimeout(timeoutId);
         const text = await response.text();
         sendResponse({ ok: response.ok, status: response.status, text });
       })
       .catch((err) => {
-        sendResponse({ ok: false, status: 0, text: "", error: err ? err.message : String(err) });
+        clearTimeout(timeoutId);
+        const msg = err && err.name === "AbortError" ? "API request timed out (22s)" : (err ? err.message : String(err));
+        sendResponse({ ok: false, status: 504, text: "", error: msg });
       });
 
     return true; // keep message channel open for async response

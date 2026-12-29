@@ -11,11 +11,20 @@ function sanitizeModelName(model, fallback) {
   return DEPRECATED_MODEL_MAP[trimmed] || trimmed || fallback;
 }
 
-// Route fetch calls through background service worker when available to avoid page CSP/CORS issues
+// Route fetch calls through background service worker with a hard 25s timeout so a stalled request NEVER hangs forever
 async function extensionFetch(url, options = {}) {
+  const TIMEOUT_MS = 25000;
   if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
     try {
       const proxyRes = await new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            reject(new Error("504 proxyFetch timed out after 25s"));
+          }
+        }, TIMEOUT_MS);
+
         chrome.runtime.sendMessage(
           {
             action: "proxyFetch",
@@ -25,6 +34,9 @@ async function extensionFetch(url, options = {}) {
             body: options.body,
           },
           (res) => {
+            clearTimeout(timer);
+            if (settled) return;
+            settled = true;
             if (chrome.runtime.lastError) {
               reject(new Error(chrome.runtime.lastError.message));
             } else {
@@ -34,8 +46,8 @@ async function extensionFetch(url, options = {}) {
         );
       });
       if (proxyRes && typeof proxyRes.ok === "boolean") {
-        if (proxyRes.error && proxyRes.status === 0) {
-          throw new Error(proxyRes.error);
+        if (proxyRes.error && (proxyRes.status === 0 || proxyRes.status === 504)) {
+          throw new Error(`${proxyRes.status} ${proxyRes.error}`);
         }
         return {
           ok: proxyRes.ok,
@@ -45,10 +57,19 @@ async function extensionFetch(url, options = {}) {
         };
       }
     } catch (proxyErr) {
+      if (proxyErr && /504|timed out/i.test(proxyErr.message || "")) {
+        throw proxyErr; // propagate timeout so queryAiProvider retries/falls back immediately
+      }
       console.debug("NetAcad API Engine: proxyFetch unavailable, falling back to direct fetch:", proxyErr.message);
     }
   }
-  return fetch(url, options);
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const directTimer = controller ? setTimeout(() => controller.abort(), TIMEOUT_MS) : null;
+  try {
+    return await fetch(url, controller ? { ...options, signal: controller.signal } : options);
+  } finally {
+    if (directTimer) clearTimeout(directTimer);
+  }
 }
 
 function getProviderConfig() {
