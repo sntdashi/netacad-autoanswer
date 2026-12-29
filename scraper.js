@@ -310,7 +310,12 @@ ${m.options.map((o) => `  - ${o.text}`).join("\n")}`;
     }
 
     const extractImgFn = resolveFn("extractQuestionImagesAsBase64");
+    const syncTabFn = resolveFn("syncQuestionExhibitTab");
     const combinedQText = allQuestionsData.map((q) => q.question || "").join(" ");
+    // Switch exhibit tab (e.g. "Question 2 Topology") and wait for it to render BEFORE taking the Vision screenshot!
+    if (syncTabFn && syncTabFn(combinedQText)) {
+      await new Promise((r) => setTimeout(r, 450));
+    }
     const pageImages = extractImgFn ? await extractImgFn(allQuestionsData[0]?.mcqViewElement, combinedQText) : [];
     const questionsForPrompt = allQuestionsData.map((q, idx) => ({
       question: q.question,
@@ -451,7 +456,9 @@ async function runAutonomousLoop() {
 
       // Sync exhibit/topology tab if question references "Question N Topology" (e.g. Question 2 Topology)
       const syncTabFn = resolveFn("syncQuestionExhibitTab");
-      if (syncTabFn) syncTabFn(currentQuestionSnippet);
+      if (syncTabFn && syncTabFn(currentQuestionSnippet)) {
+        await waitMs(450);
+      }
 
       // Stuck-question guard: if we are still on the exact same question after 2 attempts, break cleanly instead of looping 60x!
       if (currentQuestionSnippet && currentQuestionSnippet === lastQuestionSnippet) {

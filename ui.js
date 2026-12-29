@@ -1942,7 +1942,16 @@ function detectFinalSubmitPage() {
   const roots = [document, ...getShadowRoots(document)];
   for (const root of roots) {
     const text = (root.innerText || root.textContent || "").toLowerCase();
-    if (text.includes("submit my assessment") || text.includes("yes, confirm my submission")) {
+    if (
+      text.includes("submit my assessment") ||
+      text.includes("yes, confirm my submission") ||
+      text.includes("confirm my submission") ||
+      text.includes("confirm submission") ||
+      text.includes("are you sure you want to submit") ||
+      text.includes("ready to submit") ||
+      text.includes("submit your answers") ||
+      (text.includes("submit") && text.includes("confirm") && !text.includes("you have scored"))
+    ) {
       return root;
     }
   }
@@ -1954,29 +1963,57 @@ function confirmAndSubmitFinalAssessment() {
     const finalRoot = detectFinalSubmitPage();
     if (!finalRoot) return false;
 
-    const checkboxes = Array.from(finalRoot.querySelectorAll("input[type='checkbox'], mat-checkbox"));
-    checkboxes.forEach((cb) => {
-      if (!cb.checked) {
-        dispatchFullClickSequence(cb);
-        cb.checked = true;
-        cb.dispatchEvent(new Event("change", { bubbles: true }));
-        cb.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-    });
+    // Search all shadow roots so nested Angular/Material confirmation checkboxes & submit buttons are always found
+    const allRoots = [finalRoot, document, ...getShadowRoots(document)];
+    const seen = new Set();
 
-    const buttons = Array.from(finalRoot.querySelectorAll("button, input[type='submit'], .button, mat-button"));
-    const finalSubmitBtn = buttons.find((b) => {
-      const txt = (b.innerText || b.value || "").trim().toLowerCase();
-      return txt === "submit" || txt === "submit assessment" || txt === "kirim" || b.classList.contains("button--primary");
-    });
-
-    if (finalSubmitBtn) {
-      setTimeout(() => {
-        dispatchFullClickSequence(finalSubmitBtn);
-        console.debug("NetAcad AutoAnswer: Confirmed and submitted final assessment!");
-      }, 300);
-      return true;
+    for (const root of allRoots) {
+      const checkboxes = Array.from(root.querySelectorAll("input[type='checkbox'], mat-checkbox, [role='checkbox']"));
+      checkboxes.forEach((cb) => {
+        if (seen.has(cb) || cb.offsetParent === null) return;
+        seen.add(cb);
+        const inputEl = cb.tagName && cb.tagName.toLowerCase() === "input" ? cb : cb.querySelector("input[type='checkbox']");
+        const isChecked = inputEl ? inputEl.checked : cb.getAttribute("aria-checked") === "true" || cb.classList.contains("mat-checkbox-checked");
+        if (!isChecked) {
+          const clickTarget = cb.querySelector("label, .mat-checkbox-inner-container, input") || cb;
+          dispatchFullClickSequence(clickTarget);
+          if (inputEl && !inputEl.checked) {
+            inputEl.checked = true;
+            inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+            inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          console.log("NetAcad AutoAnswer: Checked final submission confirmation checkbox.");
+        }
+      });
     }
+
+    // Wait briefly for Angular form validation to enable the Submit button after checkbox is checked
+    setTimeout(() => {
+      const postRoots = [finalRoot, document, ...getShadowRoots(document)];
+      for (const root of postRoots) {
+        const buttons = Array.from(root.querySelectorAll("button, input[type='submit'], .button, mat-button"));
+        const finalSubmitBtn = buttons.find((b) => {
+          if (b.disabled || b.offsetParent === null) return false;
+          const txt = (b.innerText || b.value || b.getAttribute("aria-label") || "").trim().toLowerCase();
+          return (
+            txt === "submit" ||
+            txt === "submit assessment" ||
+            txt === "submit quiz" ||
+            txt === "submit all" ||
+            txt === "confirm" ||
+            txt === "kirim" ||
+            (txt.includes("submit") && !txt.includes("skip"))
+          );
+        });
+        if (finalSubmitBtn) {
+          dispatchFullClickSequence(finalSubmitBtn);
+          console.log(`NetAcad AutoAnswer: Confirmed and clicked final submit button ("${(finalSubmitBtn.innerText || "").trim()}")!`);
+          return;
+        }
+      }
+    }, 400);
+
+    return true;
   } catch (err) {
     console.error("NetAcad UI: Final submission error:", err);
   }
