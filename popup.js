@@ -2,84 +2,93 @@ document.addEventListener("DOMContentLoaded", () => {
   const providerSelect   = document.getElementById("aiProvider");
   const apiKeyLabel      = document.getElementById("apiKeyLabel");
   const apiKeyInput      = document.getElementById("apiKey");
-  const mercuryApiKeyInput = document.getElementById("mercuryApiKey");
+  const toggleKeyVis     = document.getElementById("toggleKeyVis");
   const modelSelect      = document.getElementById("modelSelect");
   const customModelGroup = document.getElementById("customModelGroup");
   const customModelInput = document.getElementById("customModelInput");
   const saveBtn          = document.getElementById("saveKey");
+  const smartStartBtn    = document.getElementById("smartStartBtn");
   const processPageBtn   = document.getElementById("processPage");
   const autoScrollBtn    = document.getElementById("autoScrollBtn");
   const pauseBtn         = document.getElementById("pauseBtn");
   const stopBtn          = document.getElementById("stopBtn");
   const statusDiv        = document.getElementById("status");
+  const settingsDrawer   = document.getElementById("settingsDrawer");
+  const activeSummary    = document.getElementById("activeModelSummary");
 
-  const autoSelectToggle        = document.getElementById("autoSelectToggle");
-  const autoSubmitToggle        = document.getElementById("autoSubmitToggle");
-  const showAnswersToggle       = document.getElementById("showAnswersToggle");
-  const processOnSwitchToggle   = document.getElementById("processOnSwitchToggle");
-  const useDecisionModelToggle  = document.getElementById("useDecisionModelToggle");
+  const autoSelectToggle      = document.getElementById("autoSelectToggle");
+  const autoSubmitToggle      = document.getElementById("autoSubmitToggle");
+  const showAnswersToggle     = document.getElementById("showAnswersToggle");
+  const processOnSwitchToggle = document.getElementById("processOnSwitchToggle");
 
   const MODEL_PRESETS = {
     gemini: [
-      { value: "gemini-3.5-flash-lite",  label: "gemini-3.5-flash-lite (default)" },
-      { value: "gemini-3.5-flash",       label: "gemini-3.5-flash" },
+      { value: "gemini-3.5-flash",       label: "gemini-3.5-flash (Recommended)" },
+      { value: "gemini-3.5-flash-lite",  label: "gemini-3.5-flash-lite (Fastest)" },
       { value: "gemini-3.6-flash",       label: "gemini-3.6-flash" },
-      { value: "gemini-3.1-pro-preview", label: "gemini-3.1-pro-preview" },
+      { value: "gemini-3.1-pro-preview", label: "gemini-3.1-pro-preview (Smartest)" },
     ],
     groq: [
-      { value: "llama-3.3-70b-versatile",       label: "llama-3.3-70b (default)" },
+      { value: "llama-3.3-70b-versatile",       label: "llama-3.3-70b (Fastest)" },
       { value: "llama-3.1-8b-instant",          label: "llama-3.1-8b-instant" },
       { value: "openai/gpt-oss-120b",           label: "gpt-oss-120b" },
       { value: "deepseek-r1-distill-llama-70b", label: "deepseek-r1-llama-70b" },
     ],
     openai: [
-      { value: "gpt-4o-mini",     label: "gpt-4o-mini (default)" },
-      { value: "gpt-4o",          label: "gpt-4o" },
-      { value: "gpt-5.6-terra",   label: "gpt-5.6-terra" },
-      { value: "o4-mini",         label: "o4-mini" },
-      { value: "o3-mini",         label: "o3-mini" },
+      { value: "gpt-4o-mini",   label: "gpt-4o-mini (Fast)" },
+      { value: "gpt-4o",        label: "gpt-4o (Vision + Smart)" },
+      { value: "gpt-5.6-terra", label: "gpt-5.6-terra" },
+      { value: "o4-mini",       label: "o4-mini" },
+      { value: "o3-mini",       label: "o3-mini" },
     ],
     anthropic: [
-      { value: "claude-3-5-haiku-latest",  label: "claude-3.5-haiku (default)" },
+      { value: "claude-3-5-haiku-latest",  label: "claude-3.5-haiku" },
       { value: "claude-3-7-sonnet-latest", label: "claude-3.7-sonnet" },
       { value: "claude-sonnet-5",          label: "claude-sonnet-5" },
       { value: "claude-opus-4-8",          label: "claude-opus-4.8" },
     ],
     openrouter: [
-      { value: "google/gemini-2.5-flash",           label: "gemini-2.5-flash (default)" },
-      { value: "inception/mercury-decide:free",     label: "mercury-decide:free (Decision Model)" },
-      { value: "inception/mercury-decide",          label: "mercury-decide (Decision Model)" },
+      { value: "google/gemini-2.5-flash",           label: "gemini-2.5-flash" },
       { value: "openai/gpt-4o-mini",                label: "gpt-4o-mini" },
       { value: "anthropic/claude-3.7-sonnet",       label: "claude-3.7-sonnet" },
       { value: "meta-llama/llama-3.3-70b-instruct", label: "llama-3.3-70b" },
       { value: "deepseek/deepseek-chat",            label: "deepseek-v3" },
-      { value: "deepseek/deepseek-r1",              label: "deepseek-r1" },
     ],
   };
 
   const PROVIDER_LABELS = {
-    gemini: "Gemini", groq: "Groq", openai: "OpenAI",
-    anthropic: "Claude (Anthropic)", openrouter: "OpenRouter",
+    gemini: "Gemini",
+    groq: "Groq",
+    openai: "OpenAI",
+    anthropic: "Claude",
+    openrouter: "OpenRouter",
   };
 
   let storage = {};
 
-  // ── Update provider-specific UI ──
+  function updateSummary(provider, model) {
+    if (!activeSummary) return;
+    const pLabel = PROVIDER_LABELS[provider] || provider;
+    const shortModel = (model || "").replace(/^.*\//, "");
+    activeSummary.textContent = shortModel ? `${pLabel} · ${shortModel}` : pLabel;
+  }
+
   function updateProviderUI(provider) {
     apiKeyLabel.textContent = `${PROVIDER_LABELS[provider] || provider} API Key`;
-    apiKeyInput.placeholder = `Enter ${PROVIDER_LABELS[provider] || provider} API Key`;
+    apiKeyInput.placeholder = `Paste ${PROVIDER_LABELS[provider] || provider} API Key...`;
     apiKeyInput.value = storage[`${provider}ApiKey`] || "";
 
     modelSelect.innerHTML = "";
     (MODEL_PRESETS[provider] || []).forEach(({ value, label }) => {
       const opt = document.createElement("option");
-      opt.value = value; opt.textContent = label;
+      opt.value = value;
+      opt.textContent = label;
       modelSelect.appendChild(opt);
     });
 
     const customOpt = document.createElement("option");
     customOpt.value = "custom";
-    customOpt.textContent = "Custom model (type manually)";
+    customOpt.textContent = "Custom model...";
     modelSelect.appendChild(customOpt);
 
     const saved = storage[`${provider}Model`];
@@ -94,14 +103,17 @@ document.addEventListener("DOMContentLoaded", () => {
         customModelInput.value = saved;
         customModelGroup.style.display = "block";
       }
+      updateSummary(provider, saved);
     } else {
-      modelSelect.value = (MODEL_PRESETS[provider] || [])[0]?.value || "custom";
+      const def = (MODEL_PRESETS[provider] || [])[0]?.value || "custom";
+      modelSelect.value = def;
       customModelGroup.style.display = "none";
       customModelInput.value = "";
+      updateSummary(provider, def);
     }
   }
 
-  // ── Load stored settings ──
+  // Load stored settings (100% compatible with existing storage keys)
   const KEYS = [
     "aiProvider",
     "geminiApiKey", "geminiModel",
@@ -109,26 +121,23 @@ document.addEventListener("DOMContentLoaded", () => {
     "openaiApiKey", "openaiModel",
     "anthropicApiKey", "anthropicModel",
     "openrouterApiKey", "openrouterModel",
-    "mercuryApiKey",
     "autoSelect", "autoSubmit", "showAnswers", "processOnSwitch",
-    "useDecisionModelForMcq",
   ];
 
   chrome.storage.sync.get(KEYS, (res) => {
     storage = res || {};
-    if (res.aiProvider) providerSelect.value = res.aiProvider;
-    updateProviderUI(providerSelect.value);
+    const provider = res.aiProvider || "gemini";
+    providerSelect.value = provider;
+    updateProviderUI(provider);
 
-    if (mercuryApiKeyInput) {
-      mercuryApiKeyInput.value = res.mercuryApiKey || "";
-    }
+    autoSelectToggle.checked      = res.autoSelect !== false;
+    autoSubmitToggle.checked      = res.autoSubmit === true;
+    showAnswersToggle.checked     = res.showAnswers !== false;
+    processOnSwitchToggle.checked = res.processOnSwitch !== false;
 
-    autoSelectToggle.checked       = res.autoSelect             !== false;
-    autoSubmitToggle.checked       = res.autoSubmit             === true;
-    showAnswersToggle.checked      = res.showAnswers            !== false;
-    processOnSwitchToggle.checked  = res.processOnSwitch        !== false;
-    if (useDecisionModelToggle) {
-      useDecisionModelToggle.checked = res.useDecisionModelForMcq === true;
+    // Auto-open Settings drawer only if API key isn't set yet
+    if (!storage[`${provider}ApiKey`] && settingsDrawer) {
+      settingsDrawer.open = true;
     }
   });
 
@@ -140,34 +149,29 @@ document.addEventListener("DOMContentLoaded", () => {
       customModelInput.focus();
     } else {
       customModelGroup.style.display = "none";
+      updateSummary(providerSelect.value, modelSelect.value);
     }
   });
 
-  // Persist toggles immediately on change
-  autoSelectToggle.addEventListener("change",      () => chrome.storage.sync.set({ autoSelect: autoSelectToggle.checked }));
-  autoSubmitToggle.addEventListener("change",      () => chrome.storage.sync.set({ autoSubmit: autoSubmitToggle.checked }));
-  showAnswersToggle.addEventListener("change",     () => chrome.storage.sync.set({ showAnswers: showAnswersToggle.checked }));
+  toggleKeyVis.addEventListener("click", () => {
+    const isHidden = apiKeyInput.type === "password";
+    apiKeyInput.type = isHidden ? "text" : "password";
+    toggleKeyVis.textContent = isHidden ? "Hide" : "Show";
+  });
+
+  autoSelectToggle.addEventListener("change", () => chrome.storage.sync.set({ autoSelect: autoSelectToggle.checked }));
+  autoSubmitToggle.addEventListener("change", () => chrome.storage.sync.set({ autoSubmit: autoSubmitToggle.checked }));
+  showAnswersToggle.addEventListener("change", () => chrome.storage.sync.set({ showAnswers: showAnswersToggle.checked }));
   processOnSwitchToggle.addEventListener("change", () => chrome.storage.sync.set({ processOnSwitch: processOnSwitchToggle.checked }));
-  if (useDecisionModelToggle) {
-    useDecisionModelToggle.addEventListener("change", () => chrome.storage.sync.set({ useDecisionModelForMcq: useDecisionModelToggle.checked }));
+
+  let statusTimer;
+  function setStatus(msg, color = "#94a3b8", duration = 3500) {
+    clearTimeout(statusTimer);
+    statusDiv.style.color = color;
+    statusDiv.textContent = msg;
+    if (duration > 0) statusTimer = setTimeout(() => (statusDiv.textContent = ""), duration);
   }
 
-  // Persist Mercury API key immediately on change
-  if (mercuryApiKeyInput) {
-    mercuryApiKeyInput.addEventListener("change", () => {
-      const val = mercuryApiKeyInput.value.trim();
-      storage.mercuryApiKey = val;
-      chrome.storage.sync.set({ mercuryApiKey: val }, () => {
-        if (val) {
-          setStatus("Mercury API key saved.", "#177245");
-        } else {
-          setStatus("Mercury API key cleared.", "#52677d");
-        }
-      });
-    });
-  }
-
-  // Broadcast a message to all frames in the active tab and collect responses
   function sendToAllFrames(tabId, msg, onDone) {
     if (chrome.webNavigation && typeof chrome.webNavigation.getAllFrames === "function") {
       chrome.webNavigation.getAllFrames({ tabId }, (frames) => {
@@ -203,47 +207,49 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  function sendToTab(msg, onResponse) {
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      if (!tabs.length || !tabs[0].id) {
+        setStatus("Buka halaman NetAcad dulu.", "#fca5a5");
+        return;
+      }
+      sendToAllFrames(tabs[0].id, msg, (responses, err) => {
+        if (err && responses.length === 0) {
+          setStatus("Tab NetAcad belum siap — coba refresh tab.", "#fca5a5");
+        } else if (onResponse) {
+          const best = responses.find((r) => r && r.success) || responses[0] || { success: false, error: "Halaman NetAcad tidak terdeteksi." };
+          onResponse(best);
+        }
+      });
+    });
+  }
+
   function pollTabStatus() {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       if (!tabs.length || !tabs[0].id) return;
       sendToAllFrames(tabs[0].id, { action: "getStatus" }, (responses) => {
         if (!responses || responses.length === 0) return;
         const textEl = document.getElementById("popupStatusText");
-        const dotEl = document.getElementById("popupStatusDot");
         const badgeEl = document.getElementById("popupStatusBadge");
-        if (!textEl || !dotEl) return;
+        if (!textEl || !badgeEl) return;
 
-        // Aggregate across all frames (quiz may run inside an iframe)
         const isAutoRunning = responses.some((r) => r.isAutoRunning);
         const isScrollRunning = responses.some((r) => r.isScrollRunning);
         const isPaused = responses.some((r) => r.isPaused);
-        const scrollFrame = responses.find((r) => r.isScrollRunning) || {};
-        const scrollCurrent = scrollFrame.scrollCurrent || 0;
-        const scrollTotal = scrollFrame.scrollTotal || 0;
+        const activeFrame = responses.find((r) => r.livePhase) || {};
+        const phase = activeFrame.livePhase || "";
 
-        if (pauseBtn) {
-          pauseBtn.textContent = isPaused ? "Resume" : "Pause";
-        }
+        pauseBtn.textContent = isPaused ? "▶ Resume" : "⏸ Pause";
+        badgeEl.classList.remove("active", "paused");
 
-        if (isAutoRunning) {
-          if (isPaused) {
-            textEl.textContent = "Auto-Pilot Paused";
-            if (badgeEl) badgeEl.style.color = "#92400e";
-            dotEl.style.background = "#92400e";
-          } else {
-            textEl.textContent = "Auto-Pilot Active";
-            if (badgeEl) badgeEl.style.color = "#177245";
-            dotEl.style.background = "#177245";
-          }
-        } else if (isScrollRunning) {
-          const progress = scrollCurrent > 0 && scrollTotal > 0 ? ` (${scrollCurrent}/${scrollTotal})` : "";
-          textEl.textContent = isPaused ? `Scroller Paused${progress}` : `Course Scroller Active${progress}`;
-          if (badgeEl) badgeEl.style.color = isPaused ? "#92400e" : "#177245";
-          dotEl.style.background = isPaused ? "#92400e" : "#177245";
+        if (isPaused && (isAutoRunning || isScrollRunning)) {
+          badgeEl.classList.add("paused");
+          textEl.textContent = "Paused";
+        } else if (isAutoRunning || isScrollRunning) {
+          badgeEl.classList.add("active");
+          textEl.textContent = phase || (isAutoRunning ? "Quiz Active" : "Scroller Active");
         } else {
           textEl.textContent = "Ready";
-          if (badgeEl) badgeEl.style.color = "#b9cce0";
-          dotEl.style.background = "#52677d";
         }
       });
     });
@@ -252,145 +258,109 @@ document.addEventListener("DOMContentLoaded", () => {
   pollTabStatus();
   setInterval(pollTabStatus, 1000);
 
-  // ── Status helpers ──
-  let statusTimer;
-  function setStatus(msg, color = "#52677d", duration = 3500) {
-    clearTimeout(statusTimer);
-    statusDiv.style.color = color;
-    statusDiv.textContent = msg;
-    if (duration > 0) statusTimer = setTimeout(() => (statusDiv.textContent = ""), duration);
-  }
-
-  // ── Send message to active tab content scripts (all frames) ──
-  function sendToTab(msg, onResponse) {
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (!tabs.length || !tabs[0].id) {
-        setStatus("No active tab found. Open a NetAcad page and try again.", "#8f1d14");
-        return;
-      }
-      sendToAllFrames(tabs[0].id, msg, (responses, err) => {
-        if (err && responses.length === 0) {
-          setStatus(`Could not reach the NetAcad tab. Reload the page and try again. (${err})`, "#8f1d14");
-        } else if (onResponse) {
-          const best = responses.find((r) => r && r.success) || responses[0] || { success: false, error: "No NetAcad quiz frame found on this page." };
-          onResponse(best);
-        }
-      });
-    });
-  }
-
-  // ── Save Settings ──
+  // Save settings
   saveBtn.addEventListener("click", () => {
-    const provider   = providerSelect.value;
-    const apiKey     = apiKeyInput.value.trim();
-    const mercuryKey = mercuryApiKeyInput ? mercuryApiKeyInput.value.trim() : "";
-    let model        = modelSelect.value;
+    const provider = providerSelect.value;
+    const apiKey = apiKeyInput.value.trim();
+    let model = modelSelect.value;
 
-    if (apiKey) {
-      if (model === "custom") {
-        model = customModelInput.value.trim();
-        if (!model) {
-          setStatus("Please enter a custom model name.", "#8f1d14", 3000);
-          return;
-        }
-      }
-    }
-
-    if (!apiKey && !mercuryKey) {
-      setStatus(`Please enter a ${PROVIDER_LABELS[provider]} API key.`, "#8f1d14", 3000);
+    if (!apiKey) {
+      setStatus(`Masukkan ${PROVIDER_LABELS[provider]} API key dulu.`, "#fca5a5");
       return;
     }
 
+    if (model === "custom") {
+      model = customModelInput.value.trim();
+      if (!model) {
+        setStatus("Masukkan nama custom model.", "#fca5a5");
+        return;
+      }
+    }
+
     const saveObj = {
-      mercuryApiKey: mercuryKey,
+      aiProvider: provider,
+      [`${provider}ApiKey`]: apiKey,
+      [`${provider}Model`]: model,
       autoSelect: autoSelectToggle.checked,
       autoSubmit: autoSubmitToggle.checked,
       showAnswers: showAnswersToggle.checked,
       processOnSwitch: processOnSwitchToggle.checked,
-      useDecisionModelForMcq: useDecisionModelToggle ? useDecisionModelToggle.checked : false,
     };
 
-    if (apiKey) {
-      saveObj.aiProvider = provider;
-      saveObj[`${provider}ApiKey`] = apiKey;
-      saveObj[`${provider}Model`] = model;
-      storage[`${provider}ApiKey`] = apiKey;
-      storage[`${provider}Model`]  = model;
-    }
-
-    storage.mercuryApiKey = mercuryKey;
-    if (useDecisionModelToggle) {
-      storage.useDecisionModelForMcq = useDecisionModelToggle.checked;
-    }
+    storage[`${provider}ApiKey`] = apiKey;
+    storage[`${provider}Model`] = model;
 
     chrome.storage.sync.set(saveObj, () => {
-      const successMsg = (!apiKey && mercuryKey) ? "Mercury API key saved." : "Settings saved.";
-      setStatus(successMsg, "#177245");
-      saveBtn.style.backgroundColor = "#e7f4ec";
-      saveBtn.style.color = "#166534";
-      setTimeout(() => {
-        saveBtn.style.backgroundColor = "";
-        saveBtn.style.color = "";
-      }, 1200);
+      updateSummary(provider, model);
+      setStatus("Settings tersimpan!", "#6ee7b7");
+      if (settingsDrawer) settingsDrawer.open = false;
     });
   });
 
-  // ── Auto-Solve Quiz ──
-  processPageBtn.addEventListener("click", () => {
-    setStatus("Starting Quiz Auto-Pilot...", "#52677d", 0);
-    sendToTab({ action: "processPage", showAnswers: showAnswersToggle.checked }, (res) => {
-      if (res?.success) setStatus("Quiz Auto-Pilot running", "#177245");
-      else setStatus(res?.error || "Could not start Quiz Auto-Pilot.", "#8f1d14");
-    });
-  });
-
-  // ── Auto-Scroll & Complete Module ──
-  autoScrollBtn.addEventListener("click", () => {
-    setStatus("Starting Course Scroller...", "#52677d", 0);
-    sendToTab({ action: "runCourseScroller" }, (res) => {
-      if (res?.success) setStatus("Course Scroller running", "#177245");
-      else setStatus(res?.error || "Could not start Course Scroller.", "#8f1d14");
-    });
-  });
-
-  // ── Pause / Resume ──
-  pauseBtn.addEventListener("click", () => {
-    sendToTab({ action: "toggleAutoPilotPause" }, (res) => {
-      if (res?.isPaused) {
-        pauseBtn.textContent = "Resume";
-        pauseBtn.style.background = "";
-        setStatus("Paused", "#92400e");
+  // 1-Click Smart Auto-Pilot
+  smartStartBtn.addEventListener("click", () => {
+    setStatus("Starting Smart Auto-Pilot...", "#93c5fd", 0);
+    sendToTab({ action: "smartAutoPilot", showAnswers: showAnswersToggle.checked }, (res) => {
+      if (res?.success) {
+        const modeLabel = res.mode === "quiz" ? "Quiz Auto-Pilot aktif!" : "Course Auto-Completer aktif!";
+        setStatus(modeLabel, "#6ee7b7");
       } else {
-        pauseBtn.textContent = "Pause";
-        pauseBtn.style.background = "";
-        setStatus("Resumed", "#177245");
+        setStatus(res?.error || "Gagal memulai Smart Auto-Pilot.", "#fca5a5");
       }
     });
   });
 
-  // ── Stop ──
-  stopBtn.addEventListener("click", () => {
-    sendToTab({ action: "stopAutoPilot" }, () => {
-      pauseBtn.textContent = "Pause";
-      pauseBtn.style.background = "";
-      setStatus("Stopped", "#8f1d14");
+  // Force Quiz Only
+  processPageBtn.addEventListener("click", () => {
+    setStatus("Starting Quiz Auto-Pilot...", "#93c5fd", 0);
+    sendToTab({ action: "processPage", showAnswers: showAnswersToggle.checked }, (res) => {
+      if (res?.success) setStatus("Quiz Auto-Pilot aktif!", "#6ee7b7");
+      else setStatus(res?.error || "Quiz tidak ditemukan di halaman ini.", "#fca5a5");
     });
   });
 
-  // ── Export Course Data ──
+  // Force Course Scroller
+  autoScrollBtn.addEventListener("click", () => {
+    setStatus("Starting Course Scroller...", "#93c5fd", 0);
+    sendToTab({ action: "runCourseScroller" }, (res) => {
+      if (res?.success) setStatus("Course Scroller aktif!", "#6ee7b7");
+      else setStatus(res?.error || "Halaman modul tidak ditemukan.", "#fca5a5");
+    });
+  });
+
+  // Pause / Resume
+  pauseBtn.addEventListener("click", () => {
+    sendToTab({ action: "toggleAutoPilotPause" }, (res) => {
+      if (res?.isPaused) {
+        pauseBtn.textContent = "▶ Resume";
+        setStatus("Paused", "#fcd34d");
+      } else {
+        pauseBtn.textContent = "⏸ Pause";
+        setStatus("Resumed", "#6ee7b7");
+      }
+    });
+  });
+
+  // Stop All
+  stopBtn.addEventListener("click", () => {
+    sendToTab({ action: "stopAutoPilot" }, () => {
+      pauseBtn.textContent = "⏸ Pause";
+      setStatus("Stopped", "#fca5a5");
+    });
+  });
+
+  // Export utilities
   const exportMdBtn = document.getElementById("exportMdBtn");
   const exportJsonBtn = document.getElementById("exportJsonBtn");
-
   if (exportMdBtn) {
     exportMdBtn.addEventListener("click", () => {
-      setStatus("Exporting Markdown data...", "#52677d", 2000);
+      setStatus("Exporting Markdown...", "#94a3b8", 2000);
       sendToTab({ action: "exportCourseData", format: "markdown" });
     });
   }
-
   if (exportJsonBtn) {
     exportJsonBtn.addEventListener("click", () => {
-      setStatus("Exporting JSON data...", "#52677d", 2000);
+      setStatus("Exporting JSON...", "#94a3b8", 2000);
       sendToTab({ action: "exportCourseData", format: "json" });
     });
   }

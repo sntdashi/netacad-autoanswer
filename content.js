@@ -448,6 +448,41 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 
+  // ── Smart Auto-Pilot (auto-detects Checkpoint Exam / standalone Quiz vs Course Module) ──
+  if (request.action === "smartAutoPilot") {
+    if (!document.querySelector("app-root")) return false;
+
+    const hasQuizFn = resolveFn("detectQuizOrCheckYourUnderstandingOnPage");
+    const isQuiz = !!(hasQuizFn && hasQuizFn());
+    const pageTxt = ((document.title || "") + " " + (document.body ? document.body.innerText : "").slice(0, 400)).toLowerCase();
+    const isExamPage = pageTxt.includes("checkpoint exam") || pageTxt.includes("final exam") || pageTxt.includes("practice exam") || pageTxt.includes("module exam");
+
+    if (isQuiz || isExamPage) {
+      const autoLoopFn = resolveFn("runAutonomousLoop");
+      if (autoLoopFn) {
+        Promise.resolve(autoLoopFn())
+          .then(() => updateFloatingButtonState())
+          .catch((err) => console.error("NetAcad Copilot: smartAutoPilot quiz error:", err));
+        updateFloatingButtonState();
+        sendResponse({ success: true, mode: "quiz" });
+        return true;
+      }
+    }
+
+    const scrollerFn = resolveFn("runCourseScrollerLoop");
+    if (scrollerFn) {
+      Promise.resolve(scrollerFn())
+        .then(() => updateFloatingButtonState())
+        .catch((err) => console.error("NetAcad Copilot: smartAutoPilot scroller error:", err));
+      updateFloatingButtonState();
+      sendResponse({ success: true, mode: "scroller" });
+      return true;
+    }
+
+    sendResponse({ success: false, error: "Automation functions not found" });
+    return false;
+  }
+
   // ── Quiz Auto-Pilot ──
   if (request.action === "processPage") {
     if (!document.querySelector("app-root")) return false;
