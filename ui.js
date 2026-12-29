@@ -1848,35 +1848,40 @@ function findSubmitButtonInRoots() {
   return null;
 }
 
-function autoSubmitQuestion(mcqViewElement) {
+async function autoSubmitQuestion(mcqViewElement) {
   try {
-    let submitBtn = null;
-    if (mcqViewElement && mcqViewElement.shadowRoot) {
-      const sr = mcqViewElement.shadowRoot;
-      const baseView = sr.querySelector('base-view[type="component"]');
-      const searchRoots = [sr, baseView && baseView.shadowRoot ? baseView.shadowRoot : null].filter(Boolean);
-      for (const root of searchRoots) {
-        const buttons = Array.from(root.querySelectorAll("button, input[type='button'], input[type='submit'], .button, mat-button"));
-        submitBtn = buttons.find((b) => {
-          const txt = (b.innerText || b.value || b.getAttribute("aria-label") || "").trim().toLowerCase();
-          return (
-            txt === "check" || txt === "submit" || txt === "check answer" || txt === "verifikasi" || txt === "kirim" ||
-            txt.includes("submit") || txt.includes("check") ||
-            b.classList.contains("mcq__submit") || b.classList.contains("js-submit-btn") || b.classList.contains("component__submit")
-          ) && !b.disabled;
-        });
-        if (submitBtn) break;
+    // Give Angular/Material a moment to remove `disabled` from Submit after radio/checkbox click
+    for (let attempt = 0; attempt < 4; attempt++) {
+      let submitBtn = null;
+      if (mcqViewElement && mcqViewElement.shadowRoot) {
+        const sr = mcqViewElement.shadowRoot;
+        const baseView = sr.querySelector('base-view[type="component"]');
+        const searchRoots = [sr, baseView && baseView.shadowRoot ? baseView.shadowRoot : null].filter(Boolean);
+        for (const root of searchRoots) {
+          const buttons = Array.from(root.querySelectorAll("button, input[type='button'], input[type='submit'], .button, mat-button"));
+          submitBtn = buttons.find((b) => {
+            const txt = (b.innerText || b.value || b.getAttribute("aria-label") || "").trim().toLowerCase();
+            return (
+              txt === "check" || txt === "submit" || txt === "check answer" || txt === "verifikasi" || txt === "kirim" ||
+              txt.includes("submit") || txt.includes("check") ||
+              b.classList.contains("mcq__submit") || b.classList.contains("js-submit-btn") || b.classList.contains("component__submit")
+            ) && !b.disabled;
+          });
+          if (submitBtn) break;
+        }
       }
-    }
 
-    if (!submitBtn) {
-      submitBtn = findSubmitButtonInRoots();
-    }
+      if (!submitBtn) {
+        submitBtn = findSubmitButtonInRoots();
+      }
 
-    if (submitBtn && !submitBtn.disabled) {
-      dispatchFullClickSequence(submitBtn);
-      console.log("NetAcad AutoAnswer: Synchronously submitted question!");
-      return true;
+      if (submitBtn && !submitBtn.disabled) {
+        dispatchFullClickSequence(submitBtn);
+        console.log("NetAcad AutoAnswer: Submitted question!");
+        return true;
+      }
+
+      await new Promise((r) => setTimeout(r, 180));
     }
   } catch (err) {
     console.error("NetAcad UI: Auto-submit error:", err);
@@ -2081,10 +2086,8 @@ function clickQuestionTabByIndex(targetIndex) {
           dispatchFullClickSequence(qTabs[activeIdx + 1]);
           console.debug(`NetAcad AutoAnswer: Advanced from active Q-tab index ${activeIdx} to ${activeIdx + 1}`);
           return true;
-        } else if (activeIdx === -1 && qTabs.length > 0) {
-          dispatchFullClickSequence(qTabs[0]);
-          return true;
         }
+        // NEVER fall back to clicking qTabs[0] (Q1) — that jumps backwards from Q7 -> Q1!
       }
 
       const nextArrow = buttons.find((b) => {
@@ -2307,7 +2310,7 @@ async function handleRefreshAction(questionText, answerTexts, apiKey, aiAnswerDi
       await autoSelectOptionsInDom(mcqViewElement, rawAiResponse);
     }
     if (!isMatching && stored.autoSubmit === true) {
-      autoSubmitQuestion(mcqViewElement);
+      await autoSubmitQuestion(mcqViewElement);
     }
   } else {
     badge.textContent = "Error";
@@ -2419,7 +2422,7 @@ async function processSingleQuestion(mcqViewElement, index, apiKey, preFetchedAi
         await autoSelectOptionsInDom(mcqViewElement, preFetchedAiAnswer);
       }
       if (!isMatching && shouldAutoSubmit) {
-        autoSubmitQuestion(mcqViewElement);
+        await autoSubmitQuestion(mcqViewElement);
       }
     }
   } else {
