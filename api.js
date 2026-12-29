@@ -448,34 +448,48 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
   }
 
   for (let attempt = 0; attempt <= retries; attempt++) {
+    // On final retry for Gemini 503/high-demand, fall back to gemini-3.5-flash-lite automatically
+    const activeModel =
+      provider === "gemini" && attempt === retries && model !== "gemini-3.5-flash-lite"
+        ? "gemini-3.5-flash-lite"
+        : model;
     try {
       switch (provider) {
         case "groq":
-          return await callGroqApi(prompt, apiKey, model, useJsonMode);
+          return await callGroqApi(prompt, apiKey, activeModel, useJsonMode);
         case "openai":
-          return await callOpenAiApi(prompt, apiKey, model, useJsonMode, images);
+          return await callOpenAiApi(prompt, apiKey, activeModel, useJsonMode, images);
         case "anthropic":
-          return await callAnthropicApi(prompt, apiKey, model, useJsonMode, images);
+          return await callAnthropicApi(prompt, apiKey, activeModel, useJsonMode, images);
         case "openrouter":
-          return await callOpenRouterApi(prompt, apiKey, model, useJsonMode, images);
+          return await callOpenRouterApi(prompt, apiKey, activeModel, useJsonMode, images);
         case "gemini":
         default:
-          return await callGeminiApi(prompt, apiKey, model, useJsonMode, images);
+          return await callGeminiApi(prompt, apiKey, activeModel, useJsonMode, images);
       }
     } catch (err) {
       const errMsg = err ? err.message || "" : "";
-      const isRateLimit = errMsg.includes("429") || errMsg.toLowerCase().includes("rate_limit") || errMsg.toLowerCase().includes("rate limit");
+      const lowerErr = errMsg.toLowerCase();
+      const isRateLimit = errMsg.includes("429") || lowerErr.includes("rate_limit") || lowerErr.includes("rate limit");
+      const isTransientServer =
+        errMsg.includes("503") ||
+        errMsg.includes("500") ||
+        errMsg.includes("502") ||
+        errMsg.includes("504") ||
+        lowerErr.includes("unavailable") ||
+        lowerErr.includes("high demand") ||
+        lowerErr.includes("overloaded");
 
-      if (isRateLimit && attempt < retries) {
-        const waitMs = parseRateLimitDelayMs(errMsg);
+      if ((isRateLimit || isTransientServer) && attempt < retries) {
+        const waitMs = isRateLimit ? parseRateLimitDelayMs(errMsg) : (attempt + 1) * 2500;
         const waitSec = Math.round(waitMs / 1000);
-        console.warn(`NetAcad AI Engine: Rate limit hit for ${provider} (${model}). Retrying attempt ${attempt + 1}/${retries} in ${waitSec}s...`);
+        console.warn(`NetAcad AI Engine: ${isRateLimit ? "Rate limit (429)" : "Temporary server spike (503)"} on ${provider} (${activeModel}). Retrying attempt ${attempt + 1}/${retries} in ${waitSec}s...`);
         await new Promise((r) => setTimeout(r, waitMs));
       } else {
         if (isRateLimit) {
           const waitMs = parseRateLimitDelayMs(errMsg);
           const waitSec = Math.round(waitMs / 1000);
-          throw new Error(`Rate limit exceeded for ${provider} (${model}). Please wait ~${waitSec}s or switch to Gemini 3.5 Flash Lite in extension popup.`);
+          throw new Error(`Rate limit exceeded for ${provider} (${activeModel}). Please wait ~${waitSec}s or switch to Gemini 3.5 Flash Lite in extension popup.`);
         }
         throw err;
       }
