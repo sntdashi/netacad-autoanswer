@@ -934,7 +934,7 @@ async function autoScrollModulePage() {
     window.innerHeight * 3
   );
 
-  // Scroll in 4 progressive steps (25%, 50%, 75%, 100%) so IntersectionObserver / Adapt inview triggers on every sub-topic
+  // Scroll in 4 calm progressive steps (25%, 50%, 75%, 100%) so IntersectionObserver / Adapt inview triggers on every sub-topic
   const fractions = [0.25, 0.5, 0.75, 1.0];
   for (const frac of fractions) {
     window.scrollTo({ top: Math.floor(maxWindowScroll * frac), behavior: frac === 1.0 ? "auto" : "smooth" });
@@ -948,7 +948,7 @@ async function autoScrollModulePage() {
       } catch (_) {}
     }
 
-    await new Promise((res) => setTimeout(res, frac === 1.0 ? 600 : 300));
+    await new Promise((res) => setTimeout(res, frac === 1.0 ? 900 : 550));
   }
 }
 

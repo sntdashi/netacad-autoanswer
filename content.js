@@ -362,15 +362,20 @@ const autoRunScraper = async () => {
   const getCfgFn = typeof getProviderConfig === "function" ? getProviderConfig : (window.getProviderConfig || null);
   const cfg = getCfgFn ? await getCfgFn() : { apiKey: "" };
   const { showAnswers } = await chrome.storage.sync.get(["showAnswers"]);
-  const localState = await chrome.storage.local.get(["courseScrollerAutoResume"]);
 
-  // Auto-resume Course Scroller if it was active before NetAcad reloaded this iframe/section
-  if (localState.courseScrollerAutoResume === true) {
-    const scrollerFn = resolveFn("runCourseScrollerLoop");
-    if (scrollerFn) {
-      console.log("NetAcad AutoAnswer: Auto-resuming Course Scroller on newly loaded section...");
-      scrollerFn();
-      return;
+  // On top-frame page load / manual refresh, ALWAYS clear auto-resume so the extension stays idle until the user clicks Start.
+  // Only inner curriculum iframes (reloaded by NetAcad when switching sub-modules during an active run) auto-resume!
+  if (window.top === window) {
+    await chrome.storage.local.set({ courseScrollerAutoResume: false });
+  } else {
+    const localState = await chrome.storage.local.get(["courseScrollerAutoResume"]);
+    if (localState.courseScrollerAutoResume === true) {
+      const scrollerFn = resolveFn("runCourseScrollerLoop");
+      if (scrollerFn) {
+        console.log("NetAcad AutoAnswer: Auto-resuming Course Scroller in reloaded curriculum iframe...");
+        scrollerFn();
+        return;
+      }
     }
   }
 

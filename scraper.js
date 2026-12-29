@@ -502,6 +502,57 @@ async function runAutonomousLoop() {
 // ─────────────────────────────────────────────
 // FUNCTION 3: EFFICIENT COURSE SCROLLER LOOP
 // ─────────────────────────────────────────────
+// Wait until NetAcad's Adapt page content (article-view / block-view) has actually loaded and spinners are gone
+async function waitForSectionContentReady(previousFingerprint = "", timeoutMs = 8000) {
+  const step = 250;
+  let elapsed = 0;
+
+  while (elapsed < timeoutMs) {
+    if (!isCourseScrollerRunning) return false;
+    while (isAutonomousPaused && isCourseScrollerRunning) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    if (!isCourseScrollerRunning) return false;
+
+    try {
+      const appRoot = document.querySelector("app-root");
+      const pageView = appRoot?.shadowRoot?.querySelector("page-view");
+      const spinner =
+        document.querySelector(".loading, .spinner, mat-spinner, mat-progress-spinner, [class*='loading-overlay']") ||
+        appRoot?.shadowRoot?.querySelector(".loading, .spinner, mat-spinner");
+      const isSpinning = !!(spinner && spinner.offsetParent !== null);
+
+      if (pageView?.shadowRoot && !isSpinning) {
+        const blocks = pageView.shadowRoot.querySelectorAll("article-view");
+        if (blocks.length > 0) {
+          const currentSnippet = (pageView.shadowRoot.textContent || "").trim().slice(0, 120);
+          if (currentSnippet.length > 20 && (!previousFingerprint || currentSnippet !== previousFingerprint)) {
+            // Give lazy components (videos, quiz widgets, images) an extra 600ms to mount cleanly
+            await waitMsScroller(600);
+            return true;
+          }
+        }
+      }
+    } catch (_) {}
+
+    await new Promise((r) => setTimeout(r, step));
+    elapsed += step;
+  }
+
+  return false;
+}
+
+function getCurrentPageContentFingerprint() {
+  try {
+    const appRoot = document.querySelector("app-root");
+    const pageView = appRoot?.shadowRoot?.querySelector("page-view");
+    if (pageView?.shadowRoot) {
+      return (pageView.shadowRoot.textContent || "").trim().slice(0, 120);
+    }
+  } catch (_) {}
+  return "";
+}
+
 async function runCourseScrollerLoop() {
   if (isCourseScrollerRunning) {
     console.debug("NetAcad AutoAnswer: Course Scroller already running.");
@@ -553,6 +604,11 @@ async function runCourseScrollerLoop() {
 
       try {
         console.log(`NetAcad AutoAnswer: Course Scroller processing section #${iterations + 1}`);
+
+        // 0. Wait until the current section's content & components have actually finished loading
+        await waitForSectionContentReady("", 6000);
+        if (!isCourseScrollerRunning) break;
+        const pageFingerprintBeforeNav = getCurrentPageContentFingerprint();
 
         // 1. Cohesive Sweep: Fast-forward videos + click interactive check/flipcard buttons
         const videoFn = resolveFn("autoCompleteVideosOnPage");
@@ -638,6 +694,9 @@ async function runCourseScrollerLoop() {
         // Re-sweep videos in case any lazy-loaded after scrolling into view
         if (videoFn) await videoFn();
 
+        // Calm pause so NetAcad registers green checkmarks in the sidebar before deciding the next section
+        await waitMsScroller(1200);
+
         if (!isCourseScrollerRunning) break;
 
         // 4. Instant ToC Advancement to next incomplete section (with async expand + cross-frame top-ToC + right-edge '>' fallback)
@@ -683,8 +742,8 @@ async function runCourseScrollerLoop() {
           break;
         }
 
-        // Wait for next section DOM to render (respects pause/stop)
-        await waitMsScroller(1400);
+        // Wait for the newly clicked section's DOM to actually load & change (up to 7s, respects pause/stop)
+        await waitForSectionContentReady(pageFingerprintBeforeNav, 7000);
         iterations++;
       } catch (sectionErr) {
         console.error(`NetAcad AutoAnswer: Course Scroller error on section #${iterations + 1}:`, sectionErr);
