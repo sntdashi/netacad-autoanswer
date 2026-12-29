@@ -691,12 +691,14 @@ function autoClickAllCheckButtonsOnPage() {
           text === "check answer" ||
           text === "check answers" ||
           text === "show answer" ||
+          text === "show me" ||
           text === "flip" ||
           text === "reveal" ||
           text === "verify" ||
           text === "periksa" ||
           text === "jawab" ||
           text.includes("check") ||
+          text.includes("show me") ||
           text.includes("flip") ||
           btn.classList.contains("flip-card") ||
           btn.classList.contains("check-btn");
@@ -851,26 +853,53 @@ function autoCompleteVideosOnPage() {
   return videosProcessed;
 }
 
-// --- Module Smooth Auto-Scroller Feature across Level-3 Sub-Headings ---
+// --- Module Smooth Auto-Scroller Feature (scrolls window + all inner/Shadow DOM scroll containers) ---
 async function autoScrollModulePage() {
-  console.debug("NetAcad AutoAnswer: Starting module auto-scroll...");
+  console.debug("NetAcad AutoAnswer: Starting multi-container module auto-scroll...");
 
-  // Scroll to page bottom instantly so IntersectionObservers and progress trackers fire reliably
-  const maxScroll = Math.max(
-    document.body.scrollHeight,
-    document.documentElement.scrollHeight,
+  const roots = [document, ...(typeof getShadowRoots === "function" ? getShadowRoots(document) : [])];
+  const scrollables = new Set();
+
+  for (const root of roots) {
+    try {
+      const candidates = root.querySelectorAll(
+        "main, section, article, page-view, app-root, [class*='scroll'], [class*='content'], [class*='page'], [class*='wrapper'], div"
+      );
+      for (const el of candidates) {
+        if (!el || el.clientHeight < 100) continue;
+        if (el.scrollHeight > el.clientHeight + 60) {
+          const style = window.getComputedStyle(el);
+          const ovY = style ? style.overflowY : "";
+          if (ovY === "auto" || ovY === "scroll" || ovY === "overlay" || el.tagName === "HTML" || el.tagName === "BODY") {
+            scrollables.add(el);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  const maxWindowScroll = Math.max(
+    document.body ? document.body.scrollHeight : 0,
+    document.documentElement ? document.documentElement.scrollHeight : 0,
     window.innerHeight * 3
   );
 
-  // First pass: scroll to midpoint (smooth — visual feedback)
-  window.scrollTo({ top: Math.floor(maxScroll / 2), behavior: "smooth" });
-  await new Promise((res) => setTimeout(res, 300));
+  // Scroll in 4 progressive steps (25%, 50%, 75%, 100%) so IntersectionObserver / Adapt inview triggers on every sub-topic
+  const fractions = [0.25, 0.5, 0.75, 1.0];
+  for (const frac of fractions) {
+    window.scrollTo({ top: Math.floor(maxWindowScroll * frac), behavior: frac === 1.0 ? "auto" : "smooth" });
+    window.dispatchEvent(new Event("scroll"));
 
-  // Second pass: instant scroll to bottom so completion trackers register
-  window.scrollTo({ top: maxScroll, behavior: "auto" });
-  // Dispatch a synthetic scroll event to ensure IntersectionObserver callbacks fire
-  window.dispatchEvent(new Event("scroll"));
-  await new Promise((res) => setTimeout(res, 800));
+    for (const el of scrollables) {
+      try {
+        const target = Math.floor((el.scrollHeight - el.clientHeight) * frac);
+        el.scrollTop = target;
+        el.dispatchEvent(new Event("scroll", { bubbles: true }));
+      } catch (_) {}
+    }
+
+    await new Promise((res) => setTimeout(res, frac === 1.0 ? 600 : 300));
+  }
 }
 
 function isTocItemCompleted(item) {
@@ -995,7 +1024,8 @@ function parseThreeLevelCourseToC() {
 }
 
 // --- Navigate to First Incomplete Section in Strict Top-to-Bottom Order ---
-function navigateToFirstIncompleteLevel3Item() {
+function navigateToFirstIncompleteLevel3Item(visitedTitles = []) {
+  const visitedSet = new Set(Array.isArray(visitedTitles) ? visitedTitles : Array.from(visitedTitles || []));
   const { allSubTopics, incompleteSubTopics } = parseThreeLevelCourseToC();
 
   if (allSubTopics.length > 0) {
@@ -1003,21 +1033,52 @@ function navigateToFirstIncompleteLevel3Item() {
     console.debug(`NetAcad ToC: ${doneCount}/${allSubTopics.length} topics completed.`);
   }
 
-  if (incompleteSubTopics.length > 0) {
-    const firstIncomplete = incompleteSubTopics[0];
-    console.log(`NetAcad ToC Navigation: Advancing to FIRST UNDONE topic in order: "${firstIncomplete.title}"`);
-    dispatchFullClickSequence(firstIncomplete.element);
-    return true;
+  // Filter out topics already visited in this scroller session so we never loop forever on an Activity widget
+  const unvisitedIncomplete = incompleteSubTopics.filter((t) => !visitedSet.has(t.title));
+
+  // Prefer leaf Level-3 topics (e.g. 2.1.1) before Level-2 section headers (e.g. 2.1)
+  const nextTarget =
+    unvisitedIncomplete.find((t) => /^\d+\.\d+\.\d+/.test(t.title)) ||
+    unvisitedIncomplete[0] ||
+    null;
+
+  if (nextTarget) {
+    console.log(`NetAcad ToC Navigation: Advancing to UNDONE topic: "${nextTarget.title}"`);
+    dispatchFullClickSequence(nextTarget.element);
+    return { navigated: true, title: nextTarget.title, hasToC: true };
   }
 
-  console.log("NetAcad ToC Navigation: All course sections & topics are 100% completed!");
-  return false;
+  if (allSubTopics.length === 0) {
+    // No ToC in this frame (e.g. curriculum content iframe while ToC is in top frame)
+    return { navigated: false, title: null, hasToC: false };
+  }
+
+  console.log("NetAcad ToC Navigation: All unvisited course sections & topics are completed!");
+  return { navigated: false, title: null, hasToC: true };
 }
 
 // --- Strictly ToC-Based Module Navigation ---
-function navigateToNextSubModule() {
-  // Rely strictly on Table of Contents (ToC) to prevent footer link jumping to Final Exam / PCAP
-  return navigateToFirstIncompleteLevel3Item();
+function navigateToNextSubModule(visitedTitles = []) {
+  const res = navigateToFirstIncompleteLevel3Item(visitedTitles);
+  if (res && res.navigated) return res;
+
+  // Fallback: click the green Next chevron button (>) on the curriculum player if present
+  const roots = [document, ...(typeof getShadowRoots === "function" ? getShadowRoots(document) : [])];
+  for (const root of roots) {
+    const nextBtns = Array.from(
+      root.querySelectorAll(
+        "button[aria-label*='Next' i], button[title*='Next' i], [class*='next-page'], [class*='nav-next'], button.next"
+      )
+    );
+    for (const btn of nextBtns) {
+      if (btn.disabled || btn.offsetParent === null) continue;
+      const txt = (btn.innerText || btn.getAttribute("aria-label") || "").toLowerCase();
+      if (txt.includes("question") || txt.includes("quiz")) continue;
+      dispatchFullClickSequence(btn);
+      return { navigated: true, title: null, hasToC: res ? res.hasToC : false };
+    }
+  }
+  return res;
 }
 
 function cleanOptionTextForMatch(text) {

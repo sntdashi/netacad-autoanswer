@@ -105,6 +105,9 @@ function stopAutonomousLoop() {
 
 function stopCourseScrollerLoop() {
   isCourseScrollerRunning = false;
+  if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+    chrome.storage.local.set({ courseScrollerAutoResume: false, scrollerVisitedTopics: [] });
+  }
   console.log("NetAcad AutoAnswer: Course Scroller STOPPED");
   return { isRunning: false };
 }
@@ -508,6 +511,18 @@ async function runCourseScrollerLoop() {
   isCourseScrollerRunning = true;
   console.log("NetAcad AutoAnswer: Starting Efficient Course Scroller...");
 
+  // Persist auto-resume flag so Course Scroller continues automatically if NetAcad reloads the iframe on section switch
+  let visitedTopics = [];
+  if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+    const stored = await chrome.storage.local.get(["scrollerVisitedTopics", "courseScrollerAutoResume"]);
+    if (stored.courseScrollerAutoResume === true && Array.isArray(stored.scrollerVisitedTopics)) {
+      visitedTopics = stored.scrollerVisitedTopics;
+    } else {
+      visitedTopics = [];
+    }
+    await chrome.storage.local.set({ courseScrollerAutoResume: true, scrollerVisitedTopics: visitedTopics });
+  }
+
   // Discover total sections for progress reporting
   const tocFn = resolveFn("parseThreeLevelCourseToC");
   if (tocFn) {
@@ -518,6 +533,7 @@ async function runCourseScrollerLoop() {
 
   const maxSubTopics = 1000;
   let iterations = 0;
+  let completedAllTopics = false;
 
   try {
     while (isCourseScrollerRunning && iterations < maxSubTopics) {
@@ -601,22 +617,51 @@ async function runCourseScrollerLoop() {
 
         if (!isCourseScrollerRunning) break;
 
-        // 4. Instant ToC Advancement to next incomplete section
+        // 4. Instant ToC Advancement to next incomplete section (with cross-frame top-ToC fallback)
         const navFn = resolveFn("navigateToFirstIncompleteLevel3Item");
         const fallbackNavFn = resolveFn("navigateToNextSubModule");
 
-        let navigated = navFn ? navFn() : false;
-        if (!navigated && fallbackNavFn) {
-          navigated = fallbackNavFn();
+        let navResult = navFn ? navFn(visitedTopics) : { navigated: false, title: null, hasToC: false };
+        if (typeof navResult === "boolean") {
+          navResult = { navigated: navResult, title: null, hasToC: true };
         }
 
-        if (!navigated) {
+        // If this frame is an iframe without the Course Outline ToC, ask the top frame to advance the ToC!
+        if (!navResult.navigated && !navResult.hasToC && typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
+          const topRes = await new Promise((resolve) => {
+            chrome.runtime.sendMessage({ action: "advanceTopFrameToC", visitedTopics }, (res) => {
+              if (chrome.runtime.lastError) resolve(null);
+              else resolve(res);
+            });
+          });
+          if (topRes && topRes.navigated) {
+            navResult = topRes;
+          } else if (topRes && topRes.hasToC && !topRes.navigated) {
+            navResult = { navigated: false, title: null, hasToC: true };
+          }
+        }
+
+        if (!navResult.navigated && fallbackNavFn) {
+          const fb = fallbackNavFn(visitedTopics);
+          navResult = typeof fb === "boolean" ? { navigated: fb, title: null, hasToC: false } : fb;
+        }
+
+        if (navResult && navResult.title && !visitedTopics.includes(navResult.title)) {
+          visitedTopics.push(navResult.title);
+          if (visitedTopics.length > 500) visitedTopics.shift();
+          if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+            await chrome.storage.local.set({ scrollerVisitedTopics: visitedTopics });
+          }
+        }
+
+        if (!navResult || !navResult.navigated) {
           console.log("NetAcad AutoAnswer: Course Scroller — all course topics 100% completed!");
+          completedAllTopics = true;
           break;
         }
 
         // Wait for next section DOM to render (respects pause/stop)
-        await waitMsScroller(1200);
+        await waitMsScroller(1400);
         iterations++;
       } catch (sectionErr) {
         console.error(`NetAcad AutoAnswer: Course Scroller error on section #${iterations + 1}:`, sectionErr);
@@ -628,6 +673,9 @@ async function runCourseScrollerLoop() {
     isCourseScrollerRunning = false;
     scrollerCurrentSection = 0;
     scrollerTotalSections = 0;
+    if (completedAllTopics && typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({ courseScrollerAutoResume: false, scrollerVisitedTopics: [] });
+    }
     console.log("NetAcad AutoAnswer: Course Scroller finished.");
   }
 }

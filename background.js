@@ -77,6 +77,27 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 
+  if (request && request.action === "advanceTopFrameToC") {
+    const tabId = sender.tab && sender.tab.id;
+    if (!tabId) {
+      sendResponse({ navigated: false, hasToC: false });
+      return false;
+    }
+    chrome.tabs.sendMessage(
+      tabId,
+      { action: "performTopFrameToCAdvance", visitedTopics: request.visitedTopics || [] },
+      { frameId: 0 },
+      (res) => {
+        if (chrome.runtime.lastError || !res) {
+          sendResponse({ navigated: false, hasToC: false });
+        } else {
+          sendResponse(res);
+        }
+      }
+    );
+    return true;
+  }
+
   if (request && request.action === "broadcastProcessPage") {
     const tabId = sender.tab && sender.tab.id;
     if (tabId) {

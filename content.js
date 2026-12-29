@@ -362,6 +362,17 @@ const autoRunScraper = async () => {
   const getCfgFn = typeof getProviderConfig === "function" ? getProviderConfig : (window.getProviderConfig || null);
   const cfg = getCfgFn ? await getCfgFn() : { apiKey: "" };
   const { showAnswers } = await chrome.storage.sync.get(["showAnswers"]);
+  const localState = await chrome.storage.local.get(["courseScrollerAutoResume"]);
+
+  // Auto-resume Course Scroller if it was active before NetAcad reloaded this iframe/section
+  if (localState.courseScrollerAutoResume === true) {
+    const scrollerFn = resolveFn("runCourseScrollerLoop");
+    if (scrollerFn) {
+      console.log("NetAcad AutoAnswer: Auto-resuming Course Scroller on newly loaded section...");
+      scrollerFn();
+      return;
+    }
+  }
 
   const hasUsableKey = !!(cfg.apiKey || cfg.mercuryApiKey || cfg.openrouterApiKey);
   if (hasUsableKey && showAnswers !== false) {
@@ -426,6 +437,18 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     }
     sendResponse({ success: false, error: "scrapeData not found" });
     return false;
+  }
+
+  // ── Top-Frame ToC Advance (requested by curriculum iframe) ──
+  if (request.action === "performTopFrameToCAdvance") {
+    const navFn = resolveFn("navigateToFirstIncompleteLevel3Item");
+    const fallbackNavFn = resolveFn("navigateToNextSubModule");
+    let res = navFn ? navFn(request.visitedTopics || []) : { navigated: false, title: null, hasToC: false };
+    if ((!res || !res.navigated) && fallbackNavFn) {
+      res = fallbackNavFn(request.visitedTopics || []);
+    }
+    sendResponse(res || { navigated: false, title: null, hasToC: false });
+    return true;
   }
 
   // ── Course Scroller ──
