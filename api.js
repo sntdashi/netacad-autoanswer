@@ -151,16 +151,15 @@ Options / Available items:
 ${answers.map((a, i) => `${i + 1}. ${a}`).join("\n")}
 
 INSTRUCTIONS:
-1. Write a VERY BRIEF reason (max 10 words) in "reason".
-2. Confirm question type in "type" (hint: "${inferredType}"; valid: "MCQ_SINGLE", "MCQ_MULTIPLE", "OBJECT_MATCHING", "FILL_IN_BLANK").
-3. Put the exact final answer in "answer":
+1. Confirm question type in "type" (hint: "${inferredType}"; valid: "MCQ_SINGLE", "MCQ_MULTIPLE", "OBJECT_MATCHING", "FILL_IN_BLANK").
+2. Put the exact final answer in "answer":
    - MCQ_SINGLE: exact option text.
    - MCQ_MULTIPLE: ALL correct options separated by ' /// '.
    - OBJECT_MATCHING: 'A: <exact text> /// B: <exact text>'.
    - FILL_IN_BLANK: exact text to type.
 
 Output ONLY valid JSON:
-{"reason":"max 10 words","type":"${inferredType}","answer":"exact answer string"}`;
+{"type":"${inferredType}","answer":"exact answer string"}`;
 }
 
 function buildBatchPrompt(questionsWithAnswers, hasImages = false) {
@@ -183,11 +182,10 @@ ${q.answers.map((a, i) => `${i + 1}. ${a}`).join("\n")}`;
 ${formattedQuestions}
 
 CRITICAL INSTRUCTIONS:
-- Keep "reason" ultra-brief (max 10 words per question) for speed.
 - Honor "DOM-DETECTED TYPE" unless wording contradicts it.
 - MCQ_SINGLE: exact option text. MCQ_MULTIPLE: ALL correct options separated by ' /// '. OBJECT_MATCHING: 'A: <exact text> /// B: <exact text>'.
 - Return ONLY valid JSON with ${questionsWithAnswers.length} item(s) in order:
-{"results":[{"reason":"max 10 words","type":"MCQ_SINGLE","answer":"exact option text"}]}`;
+{"results":[{"type":"MCQ_SINGLE","answer":"exact option text"}]}`;
 }
 
 // Robust JSON Extractor & Sanitizer
@@ -236,19 +234,31 @@ async function callGeminiApi(prompt, apiKey, modelName, useJsonMode = false, ima
     });
   }
 
-  const payload = {
+  // Disable hidden thinking tokens on flash models for instant (~0.8s) responses; auto-retry without it if 400
+  const isFlashModel = /flash/i.test(model);
+  const buildPayload = (disableThinking) => ({
     contents: [{ parts }],
     generationConfig: {
       temperature: 0.0,
       ...(useJsonMode ? { responseMimeType: "application/json" } : {}),
+      ...(disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
     },
-  };
+  });
 
-  const response = await extensionFetch(url, {
+  let response = await extensionFetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(buildPayload(isFlashModel)),
   });
+
+  if (!response.ok && response.status === 400 && isFlashModel) {
+    // Fallback if this specific model does not support thinkingBudget: 0
+    response = await extensionFetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(buildPayload(false)),
+    });
+  }
 
   if (!response.ok) {
     const errorText = await response.text();

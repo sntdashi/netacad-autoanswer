@@ -383,7 +383,7 @@ ${m.options.map((o) => `  - ${o.text}`).join("\n")}`;
  * Returns "new_question" | "final_submit" | "timeout".
  */
 async function waitForNextQuestionOrFinalPage(previousQuestionSnippet, timeoutMs = 4000) {
-  const step = 150;
+  const step = 80;
   let elapsed = 0;
   const detectFinalFn = resolveFn("detectFinalSubmitPage");
   const detectResultFn = resolveFn("detectQuizResultPage");
@@ -562,7 +562,7 @@ async function runAutonomousLoop() {
       // 2. Answer current question
       setLivePhase(`SOLVING Q${loopIteration + 1}...`);
       const scrapedOk = await scrapeData();
-      await waitMs(300);  // fast settle after auto-select + auto-submit
+      await waitMs(150);  // minimal settle after auto-select + auto-submit
 
       if (!isAutonomousRunning) break;
       if (!scrapedOk && !(detectResultFn && detectResultFn()) && !(detectFn && detectFn())) {
