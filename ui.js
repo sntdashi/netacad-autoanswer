@@ -2008,13 +2008,14 @@ function clickFirstUnansweredQuestionOnSubmitPage(alreadyRetriedQs = []) {
     const seen = new Set();
 
     for (const root of roots) {
-      const btns = Array.from(root.querySelectorAll("button, a, [role='button']"));
+      const btns = Array.from(root.querySelectorAll("button, a, [role='button'], span, div"));
       for (const btn of btns) {
         if (seen.has(btn) || btn.disabled || btn.offsetParent === null) continue;
         seen.add(btn);
         const label = (btn.innerText || btn.textContent || "").trim();
         if (/^Q\d+$/i.test(label) && !retriedSet.has(label.toUpperCase())) {
           const rect = btn.getBoundingClientRect ? btn.getBoundingClientRect() : null;
+          if (rect && (rect.width > 90 || rect.height > 60)) continue; // skip large container divs
           if (rect && rect.top > 180) bodyQBtns.push({ btn, label: label.toUpperCase() });
           else headerQBtns.push({ btn, label: label.toUpperCase() });
         }

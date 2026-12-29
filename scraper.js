@@ -240,7 +240,7 @@ async function scrapeData(currentAttempt = 1) {
         await processSingleQuestionFn(mcqViewElement, index, null,
           `Error: API Key for ${providerCfg.provider || "selected provider"} is not set in extension popup.`);
       }
-      return true;
+      return false;
     }
 
     // --- Extract question data ---
@@ -359,6 +359,7 @@ ${m.options.map((o) => `  - ${o.text}`).join("\n")}`;
       for (let i = 0; i < allQuestionsData.length; i++) {
         await processSingleQuestionFn(allQuestionsData[i].mcqViewElement, allQuestionsData[i].originalIndex, apiKey, batchApiResponse.error);
       }
+      return false; // signal to Auto-Pilot that this question was NOT answered — do NOT click Next!
     } else {
       const answers = batchApiResponse.answers;
       apiAnswerCache.set(fingerprint, answers);
@@ -596,20 +597,20 @@ async function runAutonomousLoop() {
       let moved = nextBtnFn ? nextBtnFn() : false;
 
       if (!moved) {
-        if (detectResultFn && detectResultFn()) break;
+        if (detectResultFn && detectResultFn()) { quizFinishedCleanly = true; break; }
         if (detectFn && detectFn()) {
-          if (confirmFn) confirmFn();
-          break;
+          // Loop back to top so unanswered-question rescue runs BEFORE final submit!
+          continue;
         }
         // Nothing to click — poll briefly before retrying
         const readiness = await waitForNextQuestionOrFinalPage(currentQuestionSnippet, 2000);
-        if (readiness === "quiz_result") break;
-        if (readiness === "final_submit" && confirmFn) { confirmFn(); break; }
+        if (readiness === "quiz_result") { quizFinishedCleanly = true; break; }
+        if (readiness === "final_submit") continue;
       } else {
         // Clicked Next — wait until new question DOM appears (up to 4s)
         const readiness = await waitForNextQuestionOrFinalPage(currentQuestionSnippet, 4000);
-        if (readiness === "quiz_result") break;
-        if (readiness === "final_submit" && confirmFn) { confirmFn(); break; }
+        if (readiness === "quiz_result") { quizFinishedCleanly = true; break; }
+        if (readiness === "final_submit") continue;
         // readiness === "timeout" is fine — scrapeData will retry on its own
       }
     }
