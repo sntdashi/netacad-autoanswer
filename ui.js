@@ -1134,11 +1134,12 @@ function clickQuizStartButtonIfPresent() {
   return false;
 }
 
-// --- Expand ONLY the first incomplete Module (Level 1) and first incomplete Section (Level 2) like a waterfall ---
-async function expandIncompleteTocSections() {
+// --- Helper: find all Level-1 Module headers ("Module 1: ...", "Module 2: ...") in left Course Outline ---
+function findCourseOutlineModules() {
   const roots = [document, ...(typeof getShadowRoots === "function" ? getShadowRoots(document) : [])];
   const SKIP_RE = /(final exam|checkpoint exam|pcap|survey|certification|course feedback)/i;
-  let expandedAny = false;
+  const modules = [];
+  const seenModNums = new Set();
 
   for (const root of roots) {
     try {
@@ -1150,48 +1151,71 @@ async function expandIncompleteTocSections() {
         root.querySelector("nav");
 
       const scope = tocContainer || root;
+      const els = Array.from(scope.querySelectorAll("button, li, [role='button'], [role='treeitem'], div"));
 
-      // LEVEL 1: Find Module headers ("Module 1: ...", "Module 2: ...", etc.)
-      const allSidebarEls = Array.from(scope.querySelectorAll("button, li, [role='button'], [role='treeitem'], div"));
-      const moduleHeaders = [];
-      const seenModuleTitles = new Set();
-
-      for (const el of allSidebarEls) {
+      for (const el of els) {
         if (el.offsetParent === null) continue;
         const rect = el.getBoundingClientRect();
-        if (rect.left > 420 || rect.height > 110 || rect.height < 20) continue;
+        if (rect.left > 420 || rect.height > 115 || rect.height < 20) continue;
         const txt = (el.innerText || "").trim();
-        if (!txt || txt.length > 160) continue;
+        if (!txt || txt.length > 180) continue;
         const firstLine = txt.split("\n")[0].trim();
-        if (!/^module\s+\d+/i.test(firstLine) || SKIP_RE.test(txt)) continue;
-        if (seenModuleTitles.has(firstLine)) continue;
-        seenModuleTitles.add(firstLine);
-        moduleHeaders.push({ title: firstLine, el, fullText: txt });
-      }
+        const modMatch = firstLine.match(/^module\s+(\d+)\b/i);
+        if (!modMatch || SKIP_RE.test(txt)) continue;
 
-      // Skip Modules already at 100%; expand the FIRST Module that is < 100% if it is collapsed
-      for (const mod of moduleHeaders) {
-        const done = isTocItemCompleted(mod.el);
-        if (done) continue; // 100% done -> skip entire module!
+        const modNum = modMatch[1];
+        if (seenModNums.has(modNum)) continue;
+        seenModNums.add(modNum);
 
-        // Check if this module has a collapsed toggle button (aria-expanded="false" or chevron down button)
-        const toggle =
-          (mod.el.getAttribute("aria-expanded") === "false" ? mod.el : null) ||
-          mod.el.querySelector("[aria-expanded='false'], button[class*='expand'], button[class*='chevron'], button[class*='toggle']") ||
-          (mod.el.parentElement ? mod.el.parentElement.querySelector("[aria-expanded='false']") : null);
-
-        if (toggle && toggle.offsetParent !== null) {
-          console.log(`NetAcad Waterfall ToC: Expanding incomplete Level-1 Module "${mod.title}"`);
-          toggle.click();
-          expandedAny = true;
-          await new Promise((r) => setTimeout(r, 400));
-        }
-        break; // Focus on the first incomplete module in waterfall order
+        modules.push({
+          modNum,
+          title: firstLine,
+          el,
+          isCompleted: isTocItemCompleted(el),
+        });
       }
     } catch (_) {}
   }
 
-  return expandedAny;
+  return modules;
+}
+
+// --- Expand ONLY collapsed incomplete Modules (verified by checking if `${modNum}.x` children exist in DOM!) ---
+async function expandIncompleteTocSections() {
+  const modules = findCourseOutlineModules();
+  if (modules.length === 0) return false;
+
+  const { allSubTopics } = parseThreeLevelCourseToC();
+
+  for (const mod of modules) {
+    if (mod.isCompleted) continue; // 100% done -> skip entire module!
+
+    // GROUND TRUTH: Is ANY section `${mod.modNum}.x` already visible in the sidebar?
+    const sectionRe = new RegExp(`^${mod.modNum}\\.\\d+`);
+    const hasVisibleSections = allSubTopics.some((t) => sectionRe.test(t.title));
+
+    if (hasVisibleSections) {
+      // Module is ALREADY EXPANDED — NEVER click its chevron (clicking again would collapse it!)
+      console.debug(`NetAcad Waterfall ToC: Module ${mod.modNum} is already expanded.`);
+      return false;
+    }
+
+    // Module is genuinely collapsed -> find its toggle button and click ONCE
+    const toggle =
+      mod.el.querySelector("button, [role='button'], [aria-expanded='false']") ||
+      (mod.el.parentElement ? mod.el.parentElement.querySelector("button, [aria-expanded='false']") : null) ||
+      mod.el;
+
+    if (toggle && toggle.offsetParent !== null) {
+      console.log(`NetAcad Waterfall ToC: Expanding collapsed Level-1 Module "${mod.title}"`);
+      dispatchFullClickSequence(toggle);
+      await new Promise((r) => setTimeout(r, 450));
+      return true;
+    }
+    break;
+  }
+
+  return false;
 }
 
 // --- Parse 3-Level Table of Contents in Strict Sequential Top-to-Bottom Order ---
@@ -1264,56 +1288,99 @@ function parseThreeLevelCourseToC() {
   return { allSubTopics, completedCount, incompleteSubTopics };
 }
 
-// --- Navigate to First Incomplete Section in Strict Top-to-Bottom Order ---
+// --- Navigate to First Incomplete Leaf in Strict 3-Level Waterfall Order (Module -> Section -> Leaf) ---
 async function navigateToFirstIncompleteLevel3Item(visitedTitles = []) {
   const visitedSet = new Set(Array.isArray(visitedTitles) ? visitedTitles : Array.from(visitedTitles || []));
 
-  // First expand any collapsed modules/sections in the Course Outline sidebar
-  await expandIncompleteTocSections();
+  const modules = findCourseOutlineModules();
+  let parsed = parseThreeLevelCourseToC();
 
-  let { allSubTopics, incompleteSubTopics } = parseThreeLevelCourseToC();
+  // Case A: Course Outline has Level-1 Modules ("Module 1", "Module 2", ...)
+  if (modules.length > 0) {
+    for (const mod of modules) {
+      if (mod.isCompleted) continue; // 100% done -> skip entire module!
 
-  if (allSubTopics.length > 0) {
-    const doneCount = allSubTopics.filter((t) => t.isCompleted).length;
-    console.debug(`NetAcad ToC: ${doneCount}/${allSubTopics.length} topics completed.`);
-  }
+      const modPrefixRe = new RegExp(`^${mod.modNum}\\.\\d+`);
+      let modItems = parsed.allSubTopics.filter((t) => modPrefixRe.test(t.title));
 
-  // Filter out topics already visited in this scroller session so we never loop forever on an Activity widget
-  let unvisitedIncomplete = incompleteSubTopics.filter((t) => !visitedSet.has(t.title));
+      // Expand this Module ONLY if none of its `N.x` sections are visible yet
+      if (modItems.length === 0) {
+        const toggle =
+          mod.el.querySelector("button, [role='button'], [aria-expanded='false']") ||
+          (mod.el.parentElement ? mod.el.parentElement.querySelector("button, [aria-expanded='false']") : null) ||
+          mod.el;
+        if (toggle && toggle.offsetParent !== null) {
+          console.log(`NetAcad Waterfall ToC: Expanding Module ${mod.modNum} ("${mod.title}")...`);
+          dispatchFullClickSequence(toggle);
+          await new Promise((r) => setTimeout(r, 450));
+          parsed = parseThreeLevelCourseToC();
+          modItems = parsed.allSubTopics.filter((t) => modPrefixRe.test(t.title));
+        }
+      }
 
-  // Prefer leaf Level-3 topics (e.g. 2.2.1) before Level-2 section headers (e.g. 2.2)
-  let nextLeaf = unvisitedIncomplete.find((t) => t.isLevel3);
+      // Walk Level-2 sections (e.g., 2.0, 2.1, 2.2, 2.3) inside this Module in strict top-to-bottom order
+      const level2Sections = modItems.filter((t) => !t.isLevel3);
 
-  // If no leaf Level-3 is visible yet, click the first incomplete Level-2 section to expand it, then re-parse!
-  if (!nextLeaf && unvisitedIncomplete.length > 0) {
-    const nextSection = unvisitedIncomplete[0];
-    console.log(`NetAcad ToC Navigation: Expanding incomplete section "${nextSection.title}"...`);
-    const clickTarget = nextSection.element.querySelector("button, a") || nextSection.element;
-    dispatchFullClickSequence(clickTarget);
-    await new Promise((r) => setTimeout(r, 400));
+      for (const sec of level2Sections) {
+        if (sec.isCompleted) continue; // e.g. 2/2 or 8/8 -> skip entire section!
 
-    const refreshed = parseThreeLevelCourseToC();
-    const refreshedUnvisited = refreshed.incompleteSubTopics.filter((t) => !visitedSet.has(t.title));
-    nextLeaf = refreshedUnvisited.find((t) => t.isLevel3);
-    if (!nextLeaf) {
-      // Clicking the section itself may have navigated directly to its first page
-      return { navigated: true, title: nextSection.title, hasToC: true };
+        const secNumMatch = sec.title.match(/^(\d+\.\d+)/);
+        const secPrefix = secNumMatch ? secNumMatch[1] : null;
+        if (!secPrefix) continue;
+
+        const leafPrefixRe = new RegExp(`^${secPrefix.replace(".", "\\.")}\\.\\d+`);
+        let secLeaves = parsed.allSubTopics.filter((t) => t.isLevel3 && leafPrefixRe.test(t.title));
+
+        // Expand this Level-2 Section ONLY if none of its `X.Y.Z` leaves are visible yet!
+        if (secLeaves.length === 0) {
+          console.log(`NetAcad Waterfall ToC: Expanding incomplete Section "${sec.title}"...`);
+          const secToggle = sec.element.querySelector("button, a") || sec.element;
+          dispatchFullClickSequence(secToggle);
+          await new Promise((r) => setTimeout(r, 450));
+          parsed = parseThreeLevelCourseToC();
+          secLeaves = parsed.allSubTopics.filter((t) => t.isLevel3 && leafPrefixRe.test(t.title));
+        }
+
+        // Pick FIRST unchecked & unvisited Level-3 leaf inside this Section!
+        const nextLeaf = secLeaves.find((leaf) => !leaf.isCompleted && !visitedSet.has(leaf.title));
+        if (nextLeaf) {
+          console.log(`NetAcad Waterfall ToC: Clicking Level-3 leaf "${nextLeaf.title}" (in ${mod.title})`);
+          const clickTarget = nextLeaf.element.querySelector("a, button") || nextLeaf.element;
+          dispatchFullClickSequence(clickTarget);
+          return { navigated: true, title: nextLeaf.title, hasToC: true };
+        }
+        // If all leaves in this section are already done or visited, fall through to next section in this Module
+      }
+
+      // Fallback inside this Module: any unvisited incomplete leaf directly under this Module
+      const directLeaf = modItems.find((t) => t.isLevel3 && !t.isCompleted && !visitedSet.has(t.title));
+      if (directLeaf) {
+        console.log(`NetAcad Waterfall ToC: Clicking direct leaf "${directLeaf.title}" (in ${mod.title})`);
+        const clickTarget = directLeaf.element.querySelector("a, button") || directLeaf.element;
+        dispatchFullClickSequence(clickTarget);
+        return { navigated: true, title: directLeaf.title, hasToC: true };
+      }
+
+      // Every section/leaf in this Module is done or visited -> flow to the NEXT Module!
     }
+
+    console.log("NetAcad Waterfall ToC: All non-exam modules & topics are completed!");
+    return { navigated: false, title: null, hasToC: true };
   }
 
+  // Case B: Flat ToC without Module headers (or iframe without ToC)
+  if (parsed.allSubTopics.length === 0) {
+    return { navigated: false, title: null, hasToC: false };
+  }
+
+  const unvisitedIncomplete = parsed.incompleteSubTopics.filter((t) => !visitedSet.has(t.title));
+  const nextLeaf = unvisitedIncomplete.find((t) => t.isLevel3);
   if (nextLeaf) {
-    console.log(`NetAcad ToC Navigation: Advancing to UNDONE topic: "${nextLeaf.title}"`);
     const clickTarget = nextLeaf.element.querySelector("a, button") || nextLeaf.element;
     dispatchFullClickSequence(clickTarget);
     return { navigated: true, title: nextLeaf.title, hasToC: true };
   }
 
-  if (allSubTopics.length === 0) {
-    // No ToC in this frame (e.g. curriculum content iframe while ToC is in top frame)
-    return { navigated: false, title: null, hasToC: false };
-  }
-
-  console.log("NetAcad ToC Navigation: All unvisited visible ToC topics are completed!");
   return { navigated: false, title: null, hasToC: true };
 }
 
