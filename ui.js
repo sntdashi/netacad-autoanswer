@@ -1651,14 +1651,19 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
       }
     }
 
-    // Tier 2: Gather Option Choice Nodes (prioritize interactive controls first)
+    // Tier 2: Gather Option Choice Nodes (prioritize interactive controls, deduplicating inner <input> inside mat-radio-button/mat-checkbox!)
     let optionNodes = [];
     searchRoots.forEach((root) => {
-      const interactiveInputs = Array.from(
-        root.querySelectorAll("mat-radio-button, mat-checkbox, input[type='radio'], input[type='checkbox'], mat-button-toggle, [role='radio'], [role='checkbox'], mat-option")
-      );
-      if (interactiveInputs.length > 0) {
-        optionNodes.push(...interactiveInputs);
+      const matControls = Array.from(root.querySelectorAll("mat-radio-button, mat-checkbox, mat-button-toggle, mat-option"));
+      if (matControls.length > 0) {
+        optionNodes.push(...matControls);
+      } else {
+        const nativeInputs = Array.from(
+          root.querySelectorAll("input[type='radio'], input[type='checkbox'], [role='radio'], [role='checkbox']")
+        );
+        if (nativeInputs.length > 0) {
+          optionNodes.push(...nativeInputs);
+        }
       }
     });
 
@@ -1750,11 +1755,21 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
           // Substring / Acronym / Containing Match
           if (targetAlpha.length >= 2 && cand.alphaText.length >= 2) {
             if (cand.alphaText.includes(targetAlpha)) {
-              // Option text in DOM contains target answer (e.g. target="true" inside option="True")
-              score = 85;
+              score = 86;
             } else if (targetAlpha.includes(cand.alphaText)) {
-              // Target answer contains option text in DOM (e.g. target="internet engineering task force (ietf)", option="IETF" or option="Internet Engineering Task Force")
               score = 85;
+            } else {
+              // Token-overlap fuzzy match (handles minor punctuation/wording differences on long CCNA sentences)
+              const tWords = new Set(targetAns.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length > 1));
+              const cWords = new Set(cand.cleanText.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length > 1));
+              if (tWords.size >= 2 && cWords.size >= 2) {
+                let overlap = 0;
+                tWords.forEach((w) => { if (cWords.has(w)) overlap++; });
+                const dice = (2 * overlap) / (tWords.size + cWords.size);
+                if (dice >= 0.65) {
+                  score = Math.round(78 + dice * 12);
+                }
+              }
             }
           }
         }

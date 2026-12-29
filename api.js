@@ -447,11 +447,15 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
     throw new Error(`API Key for ${provider} is missing. Please set it in extension popup.`);
   }
 
+  // Build Gemini fallback chain so 404/503/429 on one model automatically falls back to working Gemini models
+  const geminiChain = provider === "gemini"
+    ? [...new Set([model, "gemini-3.5-flash", "gemini-3.5-flash-lite"].filter(Boolean))]
+    : [model];
+
   for (let attempt = 0; attempt <= retries; attempt++) {
-    // On final retry for Gemini 503/high-demand, fall back to gemini-3.5-flash-lite automatically
     const activeModel =
-      provider === "gemini" && attempt === retries && model !== "gemini-3.5-flash-lite"
-        ? "gemini-3.5-flash-lite"
+      provider === "gemini"
+        ? geminiChain[Math.min(attempt, geminiChain.length - 1)]
         : model;
     try {
       switch (provider) {
@@ -471,6 +475,7 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
       const errMsg = err ? err.message || "" : "";
       const lowerErr = errMsg.toLowerCase();
       const isRateLimit = errMsg.includes("429") || lowerErr.includes("rate_limit") || lowerErr.includes("rate limit");
+      const isModelNotFound = provider === "gemini" && (errMsg.includes("404") || lowerErr.includes("not_found") || lowerErr.includes("no longer available"));
       const isTransientServer =
         errMsg.includes("503") ||
         errMsg.includes("500") ||
@@ -480,10 +485,10 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
         lowerErr.includes("high demand") ||
         lowerErr.includes("overloaded");
 
-      if ((isRateLimit || isTransientServer) && attempt < retries) {
-        const waitMs = isRateLimit ? parseRateLimitDelayMs(errMsg) : (attempt + 1) * 2500;
+      if ((isRateLimit || isTransientServer || isModelNotFound) && attempt < retries) {
+        const waitMs = isModelNotFound ? 200 : (isRateLimit ? parseRateLimitDelayMs(errMsg) : (attempt + 1) * 2000);
         const waitSec = Math.round(waitMs / 1000);
-        console.warn(`NetAcad AI Engine: ${isRateLimit ? "Rate limit (429)" : "Temporary server spike (503)"} on ${provider} (${activeModel}). Retrying attempt ${attempt + 1}/${retries} in ${waitSec}s...`);
+        console.warn(`NetAcad AI Engine: ${isModelNotFound ? "Model unavailable (404)" : isRateLimit ? "Rate limit (429)" : "Server spike (503)"} on ${provider} (${activeModel}). Falling back / retrying attempt ${attempt + 1}/${retries} in ${waitSec}s...`);
         await new Promise((r) => setTimeout(r, waitMs));
       } else {
         if (isRateLimit) {
