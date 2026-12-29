@@ -475,19 +475,33 @@ async function callOpenRouterApi(prompt, apiKey, modelName, useJsonMode = false,
     body: JSON.stringify(payload),
   });
 
-  // Many OpenRouter :free models reject response_format: json_object (400) — retry cleanly without it!
-  if (!response.ok && response.status === 400 && useJsonMode) {
-    delete payload.response_format;
-    response = await extensionFetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-        "HTTP-Referer": "https://netacad.com",
-        "X-Title": "NetAcad AutoAnswer",
-      },
-      body: JSON.stringify(payload),
-    });
+  // Many OpenRouter :free models reject response_format: json_object (400) OR reject image_url on text-only models (404/400)
+  if (!response.ok && (response.status === 400 || response.status === 404)) {
+    const firstErr = await response.text();
+    const isImageUnsupported = /image\s*input|image\s*support|vision|multimodal/i.test(firstErr);
+    let retried = false;
+    if (isImageUnsupported && Array.isArray(payload.messages[0].content)) {
+      payload.messages = [{ role: "user", content: prompt }];
+      retried = true;
+    }
+    if (response.status === 400 && payload.response_format) {
+      delete payload.response_format;
+      retried = true;
+    }
+    if (retried) {
+      response = await extensionFetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+          "HTTP-Referer": "https://netacad.com",
+          "X-Title": "NetAcad AutoAnswer",
+        },
+        body: JSON.stringify(payload),
+      });
+    } else {
+      throw new Error(`OpenRouter API error (${response.status}): ${firstErr}`);
+    }
   }
 
   if (!response.ok) {
@@ -639,19 +653,33 @@ async function callOpenRouterDecisionsApi(state, questionsDict, apiKey, modelNam
     body: JSON.stringify(payload),
   });
 
-  // Many OpenRouter :free models reject response_format: json_object (400) — retry cleanly without it!
-  if (!response.ok && response.status === 400 && useJsonMode) {
-    delete payload.response_format;
-    response = await extensionFetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-        "HTTP-Referer": "https://netacad.com",
-        "X-Title": "NetAcad AutoAnswer",
-      },
-      body: JSON.stringify(payload),
-    });
+  // Many OpenRouter :free models reject response_format: json_object (400) OR reject image_url on text-only models (404/400)
+  if (!response.ok && (response.status === 400 || response.status === 404)) {
+    const firstErr = await response.text();
+    const isImageUnsupported = /image\s*input|image\s*support|vision|multimodal/i.test(firstErr);
+    let retried = false;
+    if (isImageUnsupported && Array.isArray(payload.messages[0].content)) {
+      payload.messages = [{ role: "user", content: prompt }];
+      retried = true;
+    }
+    if (response.status === 400 && payload.response_format) {
+      delete payload.response_format;
+      retried = true;
+    }
+    if (retried) {
+      response = await extensionFetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+          "HTTP-Referer": "https://netacad.com",
+          "X-Title": "NetAcad AutoAnswer",
+        },
+        body: JSON.stringify(payload),
+      });
+    } else {
+      throw new Error(`OpenRouter API error (${response.status}): ${firstErr}`);
+    }
   }
 
   if (!response.ok) {
