@@ -22,12 +22,18 @@ function logDebug(tag, message) {
 const DEPRECATED_MODEL_MAP = {
   "gemini-2.5-flash": "gemini-3.5-flash-lite",
   "gemini-2.0-flash": "gemini-3.5-flash-lite",
+  "llama-3.1-8b-instant": "openai/gpt-oss-120b",
+  "allam-2-7b": "openai/gpt-oss-120b",
+  "canopylabs/orpheus-v1-english": "openai/gpt-oss-120b",
+  "canopylabs/orpheus-arabic-saudi": "openai/gpt-oss-120b",
 };
 
 function sanitizeModelName(model, fallback) {
   if (!model || typeof model !== "string") return fallback;
   const trimmed = model.trim();
-  return DEPRECATED_MODEL_MAP[trimmed] || trimmed || fallback;
+  if (DEPRECATED_MODEL_MAP[trimmed]) return DEPRECATED_MODEL_MAP[trimmed];
+  if (/(allam|orpheus|whisper|tts|guard)/i.test(trimmed)) return fallback;
+  return trimmed || fallback;
 }
 
 // Route fetch calls through background service worker with a hard 25s timeout so a stalled request NEVER hangs forever
@@ -111,7 +117,7 @@ function getProviderConfig() {
 
         const defaults = {
           gemini: "gemini-3.5-flash-lite",
-          groq: "llama-3.3-70b-versatile",
+          groq: "openai/gpt-oss-120b",
           openai: "gpt-4o-mini",
           anthropic: "claude-3-5-haiku-latest",
           openrouter: "google/gemini-2.5-flash",
@@ -120,6 +126,7 @@ function getProviderConfig() {
         const rawModel = res[modelField] || defaults[provider] || "";
         const sanitizedModel = sanitizeModelName(rawModel, defaults[provider] || "");
         const sanitizedGeminiModel = sanitizeModelName(res.geminiModel, defaults.gemini);
+        const sanitizedGroqModel = sanitizeModelName(res.groqModel, defaults.groq);
 
         resolve({
           provider,
@@ -128,7 +135,7 @@ function getProviderConfig() {
           geminiApiKey: res.geminiApiKey || "",
           geminiModel: sanitizedGeminiModel,
           groqApiKey: res.groqApiKey || "",
-          groqModel: res.groqModel || defaults.groq,
+          groqModel: sanitizedGroqModel,
           openaiApiKey: res.openaiApiKey || "",
           openaiModel: res.openaiModel || defaults.openai,
           anthropicApiKey: res.anthropicApiKey || "",
@@ -552,6 +559,37 @@ function parseRateLimitDelayMs(errorMsg) {
 const quotaCooldownMap = new Map();
 const QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
 
+async function tryBackupProviders(cfg, primaryProvider, prompt, useJsonMode, images) {
+  const now = Date.now();
+  const backupCandidates = [
+    { p: "groq", key: cfg.groqApiKey, m: sanitizeModelName(cfg.groqModel, "openai/gpt-oss-120b") },
+    { p: "gemini", key: cfg.geminiApiKey, m: "gemini-3.5-flash-lite" },
+    { p: "openrouter", key: cfg.openrouterApiKey, m: sanitizeModelName(cfg.openrouterModel, "google/gemini-2.5-flash") },
+    { p: "openai", key: cfg.openaiApiKey, m: sanitizeModelName(cfg.openaiModel, "gpt-4o-mini") },
+    { p: "anthropic", key: cfg.anthropicApiKey, m: sanitizeModelName(cfg.anthropicModel, "claude-3-5-haiku-latest") },
+  ].filter((b) => b.p !== primaryProvider && b.key && (quotaCooldownMap.get(`${b.p}:${b.m}`) || 0) <= now);
+
+  for (const backup of backupCandidates) {
+    try {
+      logDebug("FAILOVER", `${primaryProvider} -> backup ${backup.p}/${backup.m}`);
+      switch (backup.p) {
+        case "groq": return await callGroqApi(prompt, backup.key, backup.m, useJsonMode);
+        case "openai": return await callOpenAiApi(prompt, backup.key, backup.m, useJsonMode, images);
+        case "anthropic": return await callAnthropicApi(prompt, backup.key, backup.m, useJsonMode, images);
+        case "openrouter": return await callOpenRouterApi(prompt, backup.key, backup.m, useJsonMode, images);
+        case "gemini": return await callGeminiApi(prompt, backup.key, backup.m, useJsonMode, images);
+      }
+    } catch (backupErr) {
+      const bMsg = (backupErr && backupErr.message) || "";
+      if (bMsg.includes("429") || bMsg.includes("404") || bMsg.includes("401")) {
+        quotaCooldownMap.set(`${backup.p}:${backup.m}`, Date.now() + QUOTA_COOLDOWN_MS);
+      }
+      logDebug("FAILOVER-ERR", `${backup.p}/${backup.m} failed: ${bMsg.slice(0, 100)}`);
+    }
+  }
+  return null;
+}
+
 async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = false, retries = 3, images = []) {
   const cfg = await getProviderConfig();
   const apiKey = overrideApiKey || cfg.apiKey;
@@ -562,12 +600,19 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
     throw new Error(`API Key for ${provider} is missing. Please set it in extension popup.`);
   }
 
-  // Build Gemini fallback chain, putting non-cooled-down models FIRST so we jump straight to a working model in 0ms!
+  // Build Gemini fallback chain, putting non-cooled-down models FIRST
   const now = Date.now();
   const rawChain = provider === "gemini"
     ? [...new Set([model, "gemini-3.5-flash", "gemini-3.5-flash-lite"].filter(Boolean))]
     : [model];
   const activeChain = rawChain.filter((m) => (quotaCooldownMap.get(`${provider}:${m}`) || 0) <= now);
+
+  // FAST PATH (0ms): If ALL models of the primary provider are already in quota cooldown, jump straight to backup provider!
+  if (activeChain.length === 0) {
+    const fastBackup = await tryBackupProviders(cfg, provider, prompt, useJsonMode, images);
+    if (fastBackup !== null) return fastBackup;
+  }
+
   const geminiChain = activeChain.length > 0 ? activeChain : [rawChain[rawChain.length - 1]];
 
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -599,6 +644,7 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
       const errMsg = err ? err.message || "" : "";
       const lowerErr = errMsg.toLowerCase();
       const isRateLimit = errMsg.includes("429") || lowerErr.includes("rate_limit") || lowerErr.includes("rate limit") || lowerErr.includes("exceeded your current quota");
+      const isHardQuotaExhausted = lowerErr.includes("exceeded your current quota") || lowerErr.includes("billing");
       const isModelNotFound = provider === "gemini" && (errMsg.includes("404") || lowerErr.includes("not_found") || lowerErr.includes("no longer available"));
       const isTransientServer =
         errMsg.includes("503") ||
@@ -615,8 +661,14 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
         quotaCooldownMap.set(`${provider}:${activeModel}`, Date.now() + QUOTA_COOLDOWN_MS);
       }
 
-      if ((isRateLimit || isTransientServer || isModelNotFound) && attempt < retries) {
-        // If switching to a DIFFERENT model in the fallback chain, switch IMMEDIATELY (100ms) instead of sleeping 6s!
+      // If switching to another model in the same provider, do it immediately (100ms).
+      // If NOT switching models and quota is hard-exhausted, fail over to backup provider IMMEDIATELY instead of sleeping 12s!
+      if (isHardQuotaExhausted && !willSwitchModel) {
+        const backupResult = await tryBackupProviders(cfg, provider, prompt, useJsonMode, images);
+        if (backupResult !== null) return backupResult;
+      }
+
+      if ((isRateLimit || isTransientServer || isModelNotFound) && attempt < retries && (!isHardQuotaExhausted || willSwitchModel)) {
         const waitMs = willSwitchModel
           ? 100
           : (isRateLimit ? parseRateLimitDelayMs(errMsg) : (attempt + 1) * 1500);
@@ -625,29 +677,8 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
       } else {
         logDebug("API-ERR", `${provider}/${activeModel} FAILED: ${errMsg.slice(0, 140)}`);
 
-        // Cross-Provider Auto-Failover: if primary provider is out of quota/down, seamlessly try another configured provider!
-        const backupCandidates = [
-          { p: "groq", key: cfg.groqApiKey, m: cfg.groqModel || "openai/gpt-oss-120b" },
-          { p: "gemini", key: cfg.geminiApiKey, m: "gemini-3.5-flash-lite" },
-          { p: "openrouter", key: cfg.openrouterApiKey, m: cfg.openrouterModel || "google/gemini-2.5-flash" },
-          { p: "openai", key: cfg.openaiApiKey, m: cfg.openaiModel || "gpt-4o-mini" },
-          { p: "anthropic", key: cfg.anthropicApiKey, m: cfg.anthropicModel || "claude-3-5-haiku-latest" },
-        ].filter((b) => b.p !== provider && b.key && (quotaCooldownMap.get(`${b.p}:${b.m}`) || 0) <= Date.now());
-
-        for (const backup of backupCandidates) {
-          try {
-            logDebug("FAILOVER", `${provider} failed -> trying backup ${backup.p}/${backup.m}`);
-            switch (backup.p) {
-              case "groq": return await callGroqApi(prompt, backup.key, backup.m, useJsonMode);
-              case "openai": return await callOpenAiApi(prompt, backup.key, backup.m, useJsonMode, images);
-              case "anthropic": return await callAnthropicApi(prompt, backup.key, backup.m, useJsonMode, images);
-              case "openrouter": return await callOpenRouterApi(prompt, backup.key, backup.m, useJsonMode, images);
-              case "gemini": return await callGeminiApi(prompt, backup.key, backup.m, useJsonMode, images);
-            }
-          } catch (backupErr) {
-            logDebug("FAILOVER-ERR", `${backup.p}/${backup.m} failed: ${(backupErr && backupErr.message || "").slice(0, 100)}`);
-          }
-        }
+        const backupResult = await tryBackupProviders(cfg, provider, prompt, useJsonMode, images);
+        if (backupResult !== null) return backupResult;
 
         if (isRateLimit) {
           const waitMs = parseRateLimitDelayMs(errMsg);

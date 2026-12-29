@@ -405,14 +405,20 @@ ${m.options.map((o) => `  - ${o.text}`).join("\n")}`;
       return false; // signal to Auto-Pilot that this question was NOT answered — do NOT click Next!
     } else {
       const answers = batchApiResponse.answers;
-      apiAnswerCache.set(fingerprint, answers);
       bumpSessionStat("solved", allQuestionsData.length);
       const logFn = resolveFn("logDebug");
+      let anyMatched = false;
       for (let i = 0; i < allQuestionsData.length; i++) {
         const answer = answers[i] || "Error: No answer for this question in batch response.";
         if (logFn) logFn("ANSWER", `Q="${(allQuestionsData[i].question || "").slice(0, 45)}" -> "${String(answer).slice(0, 90)}"`);
-        await processSingleQuestionFn(allQuestionsData[i].mcqViewElement, allQuestionsData[i].originalIndex, apiKey, answer);
+        const ok = await processSingleQuestionFn(allQuestionsData[i].mcqViewElement, allQuestionsData[i].originalIndex, apiKey, answer);
+        if (ok !== false) anyMatched = true;
       }
+      // Only cache answers that actually matched options in the DOM (never poison cache with garbage/unmatched strings!)
+      if (anyMatched) {
+        apiAnswerCache.set(fingerprint, answers);
+      }
+      return anyMatched;
     }
 
     return true;

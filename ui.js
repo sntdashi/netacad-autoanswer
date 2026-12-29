@@ -1567,8 +1567,9 @@ async function navigateToNextSubModule(visitedTitles = []) {
 function cleanOptionTextForMatch(text) {
   if (!text || typeof text !== "string") return "";
   let clean = text.trim();
-  // Strip AI panel prefixes
+  // Strip AI panel prefixes & echoed prompt metadata (e.g. "DOM-DETECTED TYPE: MCQ_SINGLE; SELECT EXACTLY 1 OPTION: 4. Port ID")
   clean = clean.replace(/^(?:ai\s*suggestions?:?|suggested\s*answers?:?|answers?:?)\s*/i, "").trim();
+  clean = clean.replace(/^(?:dom-detected\s*type[^:;]*[:;]\s*)*(?:select\s+exactly\s+\d+\s+options?[^:;]*[:;]\s*)*/i, "").trim();
   // Strip list-item prefixes (1–2 digit number OR single letter, followed by separator + space)
   // Deliberately NOT matching 3+ digit numbers like "128" or IPs like "10.0.0.1"
   const stripped = clean
@@ -1606,8 +1607,9 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
       if (sr && pairs.length > 0 && typeof processMatchingPairsSequentially === "function") {
         console.log(`NetAcad UI: Auto-connecting ${pairs.length} object-matching pair(s)...`);
         await processMatchingPairsSequentially(sr, pairs);
+        return pairs.length;
       }
-      return;
+      return 0;
     }
 
     // Accept both the raw API format ("A /// B") and the rendered panel text
@@ -1647,7 +1649,7 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
             console.log(`NetAcad UI: Auto-filled text input field with "${val}"`);
           }
         });
-        return;
+        return visibleInputs.length;
       }
     }
 
@@ -1721,6 +1723,22 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
       return tag === "mat-checkbox" || (c.inputEl && c.inputEl.type === "checkbox");
     });
 
+    // If multi-select AI output used commas instead of ' /// ' (e.g. "Disabled, 2. Blocking, 3. Listening"),
+    // split cleanly when the single string does not match any single option verbatim!
+    let effectiveTargetAnswers = targetAnswers;
+    if (isMultiSelect && targetAnswers.length === 1 && targetAnswers[0].includes(",")) {
+      const matchesSingleOption = parsedCandidates.some((c) => c.cleanText === targetAnswers[0]);
+      if (!matchesSingleOption) {
+        const commaParts = rawAnswers[0]
+          .split(/\s*,\s*(?:and\s+)?/i)
+          .map((p) => cleanOptionTextForMatch(p))
+          .filter(Boolean);
+        if (commaParts.length >= 2) {
+          effectiveTargetAnswers = commaParts;
+        }
+      }
+    }
+
     // For multi-select: deselect ALL currently-selected options before re-selecting
     // This clears stale prior selections so only AI-chosen options end up checked
     if (isMultiSelect) {
@@ -1734,7 +1752,8 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
       });
     }
 
-    targetAnswers.forEach((targetAns, tIdx) => {
+    let matchedCount = 0;
+    effectiveTargetAnswers.forEach((targetAns, tIdx) => {
       if (!targetAns) return;
 
       const targetAlpha = stripNonAlphanumeric(targetAns);
@@ -1831,12 +1850,15 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
         highlightEl.style.backgroundColor = "rgba(16, 185, 129, 0.15)";
         highlightEl.style.borderRadius = "6px";
         highlightEl.style.transition = "all 0.2s ease-in-out";
+        matchedCount++;
       } else {
         console.warn(`NetAcad UI: Could not find any candidate option in DOM for target answer: "${targetAns}"`);
       }
     });
+    return matchedCount;
   } catch (err) {
     console.error("NetAcad UI: Auto-select error:", err);
+    return 0;
   }
 }
 
@@ -2458,12 +2480,15 @@ async function processSingleQuestion(mcqViewElement, index, apiKey, preFetchedAi
       const shouldAutoSelect = isAutoPilot || isScrollerActive || stored.autoSelect !== false;
       const shouldAutoSubmit = isAutoPilot || isScrollerActive || stored.autoSubmit === true;
 
+      let selectedCount = 1;
       if (shouldAutoSelect) {
-        await autoSelectOptionsInDom(mcqViewElement, preFetchedAiAnswer);
+        const resCount = await autoSelectOptionsInDom(mcqViewElement, preFetchedAiAnswer);
+        if (typeof resCount === "number") selectedCount = resCount;
       }
-      if (shouldAutoSubmit) {
+      if (shouldAutoSubmit && selectedCount > 0) {
         await autoSubmitQuestion(mcqViewElement);
       }
+      return selectedCount > 0;
     }
   } else {
     if (questionText !== "Question text not found" && !questionText.startsWith("Error:") && answerTexts.length > 0) {
