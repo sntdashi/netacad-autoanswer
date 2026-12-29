@@ -21,6 +21,7 @@ class LruCache {
       this._map.delete(this._map.keys().next().value);
     }
   }
+  clear() { this._map.clear(); }
 }
 
 let isAutonomousRunning = false;
@@ -664,6 +665,24 @@ async function runCourseScrollerLoop() {
 
         const hasQuizFn = resolveFn("detectQuizOrCheckYourUnderstandingOnPage");
         const detectResultFn = resolveFn("detectQuizResultPage");
+        const detectFailedFn = resolveFn("detectQuizFailedResultPage");
+        const clickResetFn = resolveFn("clickQuizResetButton");
+
+        let isFailedResult = !!(detectFailedFn && detectFailedFn());
+        // If we landed on a FAILED quiz Result Page ("You have not passed"), click Reset ONCE to retake it!
+        if (isFailedResult && clickResetFn) {
+          const retryKey = `retried:${window.location.href}`;
+          if (!visitedTopics.includes(retryKey)) {
+            visitedTopics.push(retryKey);
+            apiAnswerCache.clear(); // clear old answers so Vision/AI re-evaluates fresh
+            if (clickResetFn()) {
+              console.log("NetAcad Course Scroller: Resetting failed quiz to retake with AI...");
+              await waitMsScroller(1500);
+              isFailedResult = false;
+            }
+          }
+        }
+
         const isAlreadyQuizResult = !!(detectResultFn && detectResultFn());
         const isQuizPage = !!(hasQuizFn && hasQuizFn());
 
@@ -673,7 +692,7 @@ async function runCourseScrollerLoop() {
           // Delegate completely to the full Quiz Auto-Pilot loop (waits for DOM readiness, submits every question, confirms Final Submit)
           await runAutonomousLoop();
           if (!isCourseScrollerRunning) break;
-          // Wait for ResultPage & NetAcad backend to register the 100% score
+          // Wait for ResultPage & NetAcad backend to register the score
           await waitMsScroller(1800);
         } else if (!isAlreadyQuizResult) {
           // 2. Non-quiz page (Reading / Video / Lab / Activity): videos + interactive widgets + scroll
@@ -709,11 +728,14 @@ async function runCourseScrollerLoop() {
           console.log("NetAcad Course Scroller: Already on Quiz Result page — advancing to next topic.");
         }
 
-        // Record current page's topic number/title in visitedTopics so we never loop back to it
-        // (even if NetAcad's sidebar checkmark lags behind after a 100% quiz ResultPage!)
-        const currentPageHeading = (document.title || "").replace(/.*-\s*(\d+\.\d+\.\d+.*)/, "$1").trim();
-        if (/^\d+\.\d+\.\d+/.test(currentPageHeading) && !visitedTopics.includes(currentPageHeading)) {
-          visitedTopics.push(currentPageHeading);
+        // Record current page's topic number/title in visitedTopics (check both document.title AND page heading inside Shadow DOM)
+        let currentTopicTitle = (document.title || "").replace(/.*-\s*(\d+\.\d+\.\d+.*)/, "$1").trim();
+        if (!/^\d+\.\d+\.\d+/.test(currentTopicTitle)) {
+          const fpMatch = pageFingerprintBeforeNav.match(/\b(\d+\.\d+\.\d+\s+[^\n]{2,60})/);
+          if (fpMatch) currentTopicTitle = fpMatch[1].trim();
+        }
+        if (/^\d+\.\d+\.\d+/.test(currentTopicTitle) && !visitedTopics.includes(currentTopicTitle)) {
+          visitedTopics.push(currentTopicTitle);
           if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
             await chrome.storage.local.set({ scrollerVisitedTopics: visitedTopics });
           }

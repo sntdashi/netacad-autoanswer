@@ -452,9 +452,15 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     const fallbackNavFn = resolveFn("navigateToNextSubModule");
     (async () => {
       try {
-        let res = navFn ? await navFn(request.visitedTopics || []) : { navigated: false, title: null, hasToC: false };
+        const visited = Array.isArray(request.visitedTopics) ? [...request.visitedTopics] : [];
+        // Always include the currently active top-frame topic number (e.g. "3.2.9") so we never click the same page again
+        const topTitleMatch = (document.title || "").match(/\b(\d+\.\d+\.\d+)/);
+        if (topTitleMatch && !visited.includes(topTitleMatch[1])) {
+          visited.push(topTitleMatch[1]);
+        }
+        let res = navFn ? await navFn(visited) : { navigated: false, title: null, hasToC: false };
         if ((!res || !res.navigated) && fallbackNavFn) {
-          res = await fallbackNavFn(request.visitedTopics || []);
+          res = await fallbackNavFn(visited);
         }
         sendResponse(res || { navigated: false, title: null, hasToC: false });
       } catch (err) {

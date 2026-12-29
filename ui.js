@@ -1863,6 +1863,38 @@ function autoSubmitCurrentQuestion() {
   return autoSubmitQuestion(null);
 }
 
+function detectQuizFailedResultPage() {
+  const roots = [document, ...getShadowRoots(document)];
+  for (const root of roots) {
+    const text = (root.innerText || root.textContent || "").toLowerCase();
+    if (
+      text.includes("you have not passed") ||
+      text.includes("did not pass") ||
+      text.includes("select reset to retake")
+    ) {
+      return root;
+    }
+  }
+  return null;
+}
+
+function clickQuizResetButton() {
+  const roots = [document, ...getShadowRoots(document)];
+  for (const root of roots) {
+    const btns = Array.from(root.querySelectorAll("button, [role='button'], a.btn"));
+    for (const btn of btns) {
+      if (btn.disabled || btn.offsetParent === null) continue;
+      const txt = (btn.innerText || btn.getAttribute("aria-label") || "").trim().toLowerCase();
+      if (txt === "reset" || txt === "retake" || txt === "try again") {
+        console.log(`NetAcad Quiz: Clicking "${txt}" button to retake failed quiz...`);
+        dispatchFullClickSequence(btn);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function detectQuizResultPage() {
   const roots = [document, ...getShadowRoots(document)];
   for (const root of roots) {
@@ -2324,6 +2356,8 @@ const exportsList = {
   autoSubmitCurrentQuestion,
   detectFinalSubmitPage,
   detectQuizResultPage,
+  detectQuizFailedResultPage,
+  clickQuizResetButton,
   confirmAndSubmitFinalAssessment,
   clickQuestionTabByIndex,
   clickNextQuestionButton,
