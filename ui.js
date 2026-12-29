@@ -1015,36 +1015,52 @@ function isTocItemCompleted(item) {
   );
   if (greenCheckIcon && !itemText.includes("0/")) return true;
 
-  // 5. SVG fill/stroke/computed color check (NetAcad green checkmarks: #10b981, #059669, #22c55e, #6abf4b, #4caf50, rgb(106, 191, 75), etc.)
-  const svgs = row.querySelectorAll("svg, path, circle");
-  for (const svg of svgs) {
-    const fill = (svg.getAttribute("fill") || "").toLowerCase();
-    const stroke = (svg.getAttribute("stroke") || "").toLowerCase();
-    const style = (svg.getAttribute("style") || "").toLowerCase();
-    const combined = `${fill} ${stroke} ${style}`;
-    if (
-      combined.includes("#10b981") ||
-      combined.includes("#059669") ||
-      combined.includes("#22c55e") ||
-      combined.includes("#6abf4b") ||
-      combined.includes("#4caf50") ||
-      combined.includes("#177245") ||
-      combined.includes("green")
-    ) {
-      if (!itemText.includes("0/")) return true;
-    }
-    // Check computed color on SVG checkmark paths (green channel strongly dominant)
-    if (svg.tagName && svg.tagName.toLowerCase() === "svg") {
-      try {
-        const cs = window.getComputedStyle(svg);
-        const col = (cs.fill && cs.fill !== "none" ? cs.fill : cs.color) || "";
-        const rgb = col.match(/rgb\(\s*(\d+),\s*(\d+),\s*(\d+)/);
-        if (rgb) {
-          const r = parseInt(rgb[1], 10), g = parseInt(rgb[2], 10), b = parseInt(rgb[3], 10);
-          if (g > 120 && g > r + 25 && g > b + 25) return true;
+  // 5. Visual Green Checkmark / Solid Green Circle check on ANY small icon element inside the ToC row
+  // (Handles NetAcad's CSS circle checkmarks, <span>, <i>, <svg>, mat-icon, and ::before pseudo-elements!)
+  function isGreenRgb(colorStr) {
+    if (!colorStr || colorStr === "none" || colorStr === "transparent") return false;
+    const m = colorStr.match(/rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)(?:,\s*([0-9.]+))?/);
+    if (!m) return false;
+    const r = parseInt(m[1], 10), g = parseInt(m[2], 10), b = parseInt(m[3], 10);
+    const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
+    if (a < 0.2) return false;
+    // Strong green channel (e.g. #6abf4b rgb(106,191,75), #4caf50, #10b981, #22c55e, #177245)
+    return g >= 110 && g > r + 20 && g > b + 20;
+  }
+
+  const iconCandidates = row.querySelectorAll("svg, path, circle, span, i, mat-icon, div");
+  for (const el of iconCandidates) {
+    try {
+      const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      // Only inspect small badge/icon-sized elements (avoid matching green active-row highlight backgrounds!)
+      if (rect && (rect.width > 34 || rect.height > 34 || (rect.width === 0 && rect.height === 0))) continue;
+
+      const fill = (el.getAttribute("fill") || "").toLowerCase();
+      const stroke = (el.getAttribute("stroke") || "").toLowerCase();
+      const style = (el.getAttribute("style") || "").toLowerCase();
+      const combined = `${fill} ${stroke} ${style}`;
+      if (
+        combined.includes("#10b981") ||
+        combined.includes("#059669") ||
+        combined.includes("#22c55e") ||
+        combined.includes("#6abf4b") ||
+        combined.includes("#4caf50") ||
+        combined.includes("#177245")
+      ) {
+        return true;
+      }
+
+      const cs = window.getComputedStyle(el);
+      if (isGreenRgb(cs.backgroundColor) || isGreenRgb(cs.fill) || isGreenRgb(cs.color)) {
+        return true;
+      }
+      const beforeCs = window.getComputedStyle(el, "::before");
+      if (beforeCs && beforeCs.content && beforeCs.content !== "none") {
+        if (isGreenRgb(beforeCs.backgroundColor) || isGreenRgb(beforeCs.color)) {
+          return true;
         }
-      } catch (_) {}
-    }
+      }
+    } catch (_) {}
   }
 
   return false;
@@ -1290,7 +1306,21 @@ function parseThreeLevelCourseToC() {
 
 // --- Navigate to First Incomplete Leaf in Strict 3-Level Waterfall Order (Module -> Section -> Leaf) ---
 async function navigateToFirstIncompleteLevel3Item(visitedTitles = []) {
-  const visitedSet = new Set(Array.isArray(visitedTitles) ? visitedTitles : Array.from(visitedTitles || []));
+  const visitedList = Array.isArray(visitedTitles) ? visitedTitles : Array.from(visitedTitles || []);
+  const visitedSet = new Set(visitedList);
+  const visitedNums = new Set(
+    visitedList
+      .map((t) => {
+        const m = String(t || "").match(/^(\d+\.\d+\.\d+)/);
+        return m ? m[1] : null;
+      })
+      .filter(Boolean)
+  );
+  const isVisited = (title) => {
+    if (visitedSet.has(title)) return true;
+    const m = String(title || "").match(/^(\d+\.\d+\.\d+)/);
+    return !!(m && visitedNums.has(m[1]));
+  };
 
   const modules = findCourseOutlineModules();
   let parsed = parseThreeLevelCourseToC();
@@ -1342,7 +1372,7 @@ async function navigateToFirstIncompleteLevel3Item(visitedTitles = []) {
         }
 
         // Pick FIRST unchecked & unvisited Level-3 leaf inside this Section!
-        const nextLeaf = secLeaves.find((leaf) => !leaf.isCompleted && !visitedSet.has(leaf.title));
+        const nextLeaf = secLeaves.find((leaf) => !leaf.isCompleted && !isVisited(leaf.title));
         if (nextLeaf) {
           console.log(`NetAcad Waterfall ToC: Clicking Level-3 leaf "${nextLeaf.title}" (in ${mod.title})`);
           const clickTarget = nextLeaf.element.querySelector("a, button") || nextLeaf.element;
@@ -1353,7 +1383,7 @@ async function navigateToFirstIncompleteLevel3Item(visitedTitles = []) {
       }
 
       // Fallback inside this Module: any unvisited incomplete leaf directly under this Module
-      const directLeaf = modItems.find((t) => t.isLevel3 && !t.isCompleted && !visitedSet.has(t.title));
+      const directLeaf = modItems.find((t) => t.isLevel3 && !t.isCompleted && !isVisited(t.title));
       if (directLeaf) {
         console.log(`NetAcad Waterfall ToC: Clicking direct leaf "${directLeaf.title}" (in ${mod.title})`);
         const clickTarget = directLeaf.element.querySelector("a, button") || directLeaf.element;
@@ -1373,7 +1403,7 @@ async function navigateToFirstIncompleteLevel3Item(visitedTitles = []) {
     return { navigated: false, title: null, hasToC: false };
   }
 
-  const unvisitedIncomplete = parsed.incompleteSubTopics.filter((t) => !visitedSet.has(t.title));
+  const unvisitedIncomplete = parsed.incompleteSubTopics.filter((t) => !isVisited(t.title));
   const nextLeaf = unvisitedIncomplete.find((t) => t.isLevel3);
   if (nextLeaf) {
     const clickTarget = nextLeaf.element.querySelector("a, button") || nextLeaf.element;

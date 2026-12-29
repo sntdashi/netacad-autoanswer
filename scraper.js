@@ -694,6 +694,16 @@ async function runCourseScrollerLoop() {
         // Re-sweep videos in case any lazy-loaded after scrolling into view
         if (videoFn) await videoFn();
 
+        // Record current page's topic number/title in visitedTopics so we never loop back to it
+        // (even if NetAcad's sidebar checkmark lags behind after a 100% quiz ResultPage!)
+        const currentPageHeading = (document.title || "").replace(/.*-\s*(\d+\.\d+\.\d+.*)/, "$1").trim();
+        if (/^\d+\.\d+\.\d+/.test(currentPageHeading) && !visitedTopics.includes(currentPageHeading)) {
+          visitedTopics.push(currentPageHeading);
+          if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+            await chrome.storage.local.set({ scrollerVisitedTopics: visitedTopics });
+          }
+        }
+
         // Calm pause so NetAcad registers green checkmarks in the sidebar before deciding the next section
         await waitMsScroller(1200);
 

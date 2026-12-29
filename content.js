@@ -305,13 +305,15 @@ function updateFloatingButtonState() {
 // Sync running status state continuously
 setInterval(updateFloatingButtonState, 500);
 
-// Warn user before leaving/closing tab if process is active
+// Warn user before closing top tab ONLY during manual Quiz Auto-Pilot (never during Course Scroller or inside iframes,
+// otherwise Chrome blocks section-to-section iframe navigation with a "Leave site?" dialog!)
 window.addEventListener("beforeunload", (e) => {
+  if (window.top !== window) return;
   const isAutoRunning = !!(window.isAutonomousRunning || globalThis.isAutonomousRunning);
   const isScrollRunning = !!(window.isCourseScrollerRunning || globalThis.isCourseScrollerRunning);
 
-  if (isAutoRunning || isScrollRunning) {
-    const confirmationMessage = "NetAcad Automation is currently active! Leaving or closing this tab will stop the process.";
+  if (isAutoRunning && !isScrollRunning) {
+    const confirmationMessage = "NetAcad Quiz Auto-Pilot is currently active! Leaving or closing this tab will stop the process.";
     (e || window.event).returnValue = confirmationMessage;
     return confirmationMessage;
   }
