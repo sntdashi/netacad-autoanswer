@@ -724,6 +724,23 @@ async function runCourseScrollerLoop() {
           // Wait for ResultPage & NetAcad backend to register the score
           setLivePhase("SAVING QUIZ SCORE...");
           await waitMsScroller(1800);
+
+          // If the quiz scored below passing ("You have not passed"), auto-click Reset ONCE & retake with fresh AI call!
+          if (detectFailedFn && detectFailedFn() && clickResetFn) {
+            const retryKey = `retried:${window.location.href}`;
+            if (!visitedTopics.includes(retryKey)) {
+              visitedTopics.push(retryKey);
+              apiAnswerCache.clear();
+              if (clickResetFn()) {
+                setLivePhase("RETAKING QUIZ...");
+                console.log("NetAcad Course Scroller: Quiz not passed — auto-resetting and retaking once!");
+                await waitMsScroller(1500);
+                await runAutonomousLoop();
+                if (!isCourseScrollerRunning) break;
+                await waitMsScroller(1800);
+              }
+            }
+          }
         } else if (!isAlreadyQuizResult) {
           // 2. Non-quiz page (Reading / Video / Lab / Activity): videos + interactive widgets + scroll
           setLivePhase("VIDEOS & LABS...");
