@@ -1597,7 +1597,16 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
                        (answerText && answerText.includes(" /// ") && /^A:\s+/i.test(answerText.trim()));
 
     if (isMatching) {
-      console.log("NetAcad UI: Object-matching question detected — suggesting answer in UI panel without auto-filling.");
+      const pairs = answerText
+        .replace(/^AI\s*Suggestions?:?\s*/i, "")
+        .split(" /// ")
+        .flatMap((part) => part.split(/\r?\n/))
+        .map((p) => p.trim().replace(/^[-*•]\s+/, "").trim())
+        .filter((p) => /^[A-Z]\s*:/i.test(p));
+      if (sr && pairs.length > 0 && typeof processMatchingPairsSequentially === "function") {
+        console.log(`NetAcad UI: Auto-connecting ${pairs.length} object-matching pair(s)...`);
+        await processMatchingPairsSequentially(sr, pairs);
+      }
       return;
     }
 
@@ -2304,12 +2313,11 @@ async function handleRefreshAction(questionText, answerTexts, apiKey, aiAnswerDi
       aiAnswerDisplay.appendChild(buildAnswerNode("AI Suggestion:", [rawAiResponse]));
     }
 
-    const isMatching = mcqViewElement && mcqViewElement.tagName && mcqViewElement.tagName.toLowerCase() === "object-matching-view";
     const stored = await chrome.storage.sync.get(["autoSelect", "autoSubmit"]);
-    if (!isMatching && stored.autoSelect !== false) {
+    if (stored.autoSelect !== false) {
       await autoSelectOptionsInDom(mcqViewElement, rawAiResponse);
     }
-    if (!isMatching && stored.autoSubmit === true) {
+    if (stored.autoSubmit === true) {
       await autoSubmitQuestion(mcqViewElement);
     }
   } else {
@@ -2418,10 +2426,10 @@ async function processSingleQuestion(mcqViewElement, index, apiKey, preFetchedAi
       const shouldAutoSelect = isAutoPilot || isScrollerActive || stored.autoSelect !== false;
       const shouldAutoSubmit = isAutoPilot || isScrollerActive || stored.autoSubmit === true;
 
-      if (!isMatching && shouldAutoSelect) {
+      if (shouldAutoSelect) {
         await autoSelectOptionsInDom(mcqViewElement, preFetchedAiAnswer);
       }
-      if (!isMatching && shouldAutoSubmit) {
+      if (shouldAutoSubmit) {
         await autoSubmitQuestion(mcqViewElement);
       }
     }
