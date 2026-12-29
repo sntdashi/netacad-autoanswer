@@ -368,23 +368,32 @@ const autoRunScraper = async () => {
   }
 
   // On top-frame manual page load/refresh, clear auto-resume so extension waits for user click.
-  // In sub-frames (curriculum iframe reloaded by NetAcad), wait up to 12s for `app-root` to mount before resuming!
+  // In sub-frames (reloaded by NetAcad between sub-modules or quiz questions), wait up to 12s for `app-root` then auto-resume!
   if (window.top === window) {
-    await chrome.storage.local.set({ courseScrollerAutoResume: false });
+    await chrome.storage.local.set({ courseScrollerAutoResume: false, quizAutoPilotAutoResume: false });
   } else {
-    const localState = await chrome.storage.local.get(["courseScrollerAutoResume"]);
-    if (localState.courseScrollerAutoResume === true) {
+    const localState = await chrome.storage.local.get(["courseScrollerAutoResume", "quizAutoPilotAutoResume"]);
+    if (localState.courseScrollerAutoResume === true || localState.quizAutoPilotAutoResume === true) {
       let waited = 0;
       while (!document.querySelector("app-root") && waited < 12000) {
         await new Promise((r) => setTimeout(r, 300));
         waited += 300;
       }
       if (document.querySelector("app-root")) {
-        const scrollerFn = resolveFn("runCourseScrollerLoop");
-        if (scrollerFn) {
-          console.log("NetAcad AutoAnswer: Auto-resuming Course Scroller in reloaded curriculum iframe...");
-          scrollerFn();
-          return;
+        if (localState.courseScrollerAutoResume === true) {
+          const scrollerFn = resolveFn("runCourseScrollerLoop");
+          if (scrollerFn) {
+            console.log("NetAcad AutoAnswer: Auto-resuming Course Scroller in reloaded curriculum iframe...");
+            scrollerFn();
+            return;
+          }
+        } else if (localState.quizAutoPilotAutoResume === true) {
+          const quizFn = resolveFn("runAutonomousLoop");
+          if (quizFn) {
+            console.log("NetAcad AutoAnswer: Auto-resuming Quiz Auto-Pilot in reloaded quiz iframe...");
+            quizFn();
+            return;
+          }
         }
       }
     }

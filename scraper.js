@@ -105,6 +105,15 @@ function toggleAutonomousPause() {
 function stopAutonomousLoop() {
   isAutonomousRunning = false;
   isAutonomousPaused = false;
+  setLivePhase("");
+  if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+    chrome.storage.local.set({ quizAutoPilotAutoResume: false });
+  }
+  if (!isCourseScrollerRunning && typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
+    chrome.runtime.sendMessage({ action: "setScrollerWatchdog", enabled: false }, () => {
+      void chrome.runtime.lastError;
+    });
+  }
   console.log("NetAcad AutoAnswer: Auto-Pilot STOPPED");
   return { isRunning: false, isPaused: false };
 }
@@ -423,13 +432,28 @@ async function runAutonomousLoop() {
 
   isAutonomousRunning = true;
   isAutonomousPaused = false;
+  setLivePhase("QUIZ AUTO-PILOT...");
   console.log("NetAcad AutoAnswer: Starting Efficient Quiz Auto-Pilot...");
+
+  // Persist quiz auto-resume & arm watchdog when running standalone Quiz Auto-Pilot
+  // so iframe reloads between questions (e.g. Q19 -> Q20) never stop the exam!
+  if (!isCourseScrollerRunning) {
+    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.set({ quizAutoPilotAutoResume: true });
+    }
+    if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
+      chrome.runtime.sendMessage({ action: "setScrollerWatchdog", enabled: true, mode: "quiz" }, () => {
+        void chrome.runtime.lastError;
+      });
+    }
+  }
 
   let loopIteration = 0;
   const maxLoops = 60;
   let lastQuestionSnippet = "";
   let sameQuestionAttempts = 0;
   const retriedUnansweredQs = [];
+  let quizFinishedCleanly = false;
 
   try {
     while (isAutonomousRunning && loopIteration < maxLoops) {
@@ -446,6 +470,7 @@ async function runAutonomousLoop() {
       // 0. Check if quiz is already completed and displaying the score/result page
       if (detectResultFn && detectResultFn()) {
         console.log("NetAcad Auto-Pilot: Quiz Result Page detected — quiz completed!");
+        quizFinishedCleanly = true;
         break;
       }
 
@@ -463,6 +488,7 @@ async function runAutonomousLoop() {
         console.log("NetAcad AutoAnswer: Final submit page detected — confirming & submitting.");
         if (confirmFn) confirmFn();
         await waitMs(1200);
+        quizFinishedCleanly = true;
         break;
       }
 
@@ -555,6 +581,17 @@ async function runAutonomousLoop() {
   } finally {
     isAutonomousRunning = false;
     isAutonomousPaused = false;
+    if (quizFinishedCleanly && !isCourseScrollerRunning) {
+      setLivePhase("");
+      if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.set({ quizAutoPilotAutoResume: false });
+      }
+      if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
+        chrome.runtime.sendMessage({ action: "setScrollerWatchdog", enabled: false }, () => {
+          void chrome.runtime.lastError;
+        });
+      }
+    }
     console.log("NetAcad AutoAnswer: Quiz Auto-Pilot finished.");
   }
 }

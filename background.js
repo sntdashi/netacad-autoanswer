@@ -39,16 +39,18 @@ chrome.commands.onCommand.addListener((command) => {
 // Track short-lived auto-close window for Lab/PDF resource tabs opened by Course Scroller
 let autoCloseResourceState = { openerTabId: null, expiresAt: 0 };
 
-// ── EXTREME-MODE SCROLLER WATCHDOG ──
-// Prevents Course Scroller from EVER dying silently when NetAcad reloads iframes or swaps SPA views.
+// ── EXTREME-MODE SCROLLER & QUIZ AUTO-PILOT WATCHDOG ──
+// Prevents Course Scroller OR Quiz Auto-Pilot from EVER dying silently when NetAcad reloads iframes (e.g. Q19 -> Q20)!
 let watchdogState = {
   activeTabId: null,
+  mode: null, // "scroller" | "quiz"
   idleStrikes: 0,
   timerId: null,
 };
 
 function stopScrollerWatchdog() {
   watchdogState.activeTabId = null;
+  watchdogState.mode = null;
   watchdogState.idleStrikes = 0;
   if (watchdogState.timerId) {
     clearInterval(watchdogState.timerId);
@@ -56,15 +58,17 @@ function stopScrollerWatchdog() {
   }
 }
 
-function startScrollerWatchdog(tabId) {
+function startScrollerWatchdog(tabId, mode = "scroller") {
   if (!tabId) return;
   watchdogState.activeTabId = tabId;
+  watchdogState.mode = mode;
   watchdogState.idleStrikes = 0;
   if (watchdogState.timerId) clearInterval(watchdogState.timerId);
 
   watchdogState.timerId = setInterval(() => {
     const targetTabId = watchdogState.activeTabId;
-    if (!targetTabId) {
+    const activeMode = watchdogState.mode;
+    if (!targetTabId || !activeMode) {
       stopScrollerWatchdog();
       return;
     }
@@ -96,15 +100,16 @@ function startScrollerWatchdog(tabId) {
               return;
             }
             watchdogState.idleStrikes++;
-            console.log(`NetAcad Watchdog: No active scroller detected (strike ${watchdogState.idleStrikes}/3).`);
+            console.log(`NetAcad Watchdog (${activeMode}): No active runner detected (strike ${watchdogState.idleStrikes}/3).`);
             if (contentFrameId !== null) {
-              // Revive Course Scroller in the curriculum content frame!
-              chrome.tabs.sendMessage(targetTabId, { action: "runCourseScroller" }, { frameId: contentFrameId }, () => {
+              const reviveMsg = activeMode === "quiz"
+                ? { action: "processPage", showAnswers: true }
+                : { action: "runCourseScroller" };
+              chrome.tabs.sendMessage(targetTabId, reviveMsg, { frameId: contentFrameId }, () => {
                 void chrome.runtime.lastError;
               });
               watchdogState.idleStrikes = 0;
-            } else if (watchdogState.idleStrikes >= 3) {
-              // No app-root frame mounted for ~12s — ask top frame to advance ToC to next incomplete item
+            } else if (activeMode === "scroller" && watchdogState.idleStrikes >= 3) {
               chrome.tabs.sendMessage(targetTabId, { action: "performTopFrameToCAdvance", visitedTopics: [] }, { frameId: 0 }, (navRes) => {
                 void chrome.runtime.lastError;
                 if (navRes && navRes.hasToC && !navRes.navigated) {
@@ -118,7 +123,7 @@ function startScrollerWatchdog(tabId) {
         });
       });
     });
-  }, 4000);
+  }, 3500);
 }
 
 // Stop watchdog if user closes the tab or manually reloads the top NetAcad page
@@ -132,7 +137,7 @@ if (chrome.webNavigation && chrome.webNavigation.onCommitted) {
     if (details.tabId === watchdogState.activeTabId && details.frameId === 0 && details.transitionType === "reload") {
       console.log("NetAcad Watchdog: Manual top-frame reload detected — stopping watchdog.");
       stopScrollerWatchdog();
-      chrome.storage.local.set({ courseScrollerAutoResume: false });
+      chrome.storage.local.set({ courseScrollerAutoResume: false, quizAutoPilotAutoResume: false });
     }
   });
 }
@@ -165,7 +170,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request && request.action === "setScrollerWatchdog") {
     const tabId = sender.tab && sender.tab.id;
     if (request.enabled && tabId) {
-      startScrollerWatchdog(tabId);
+      startScrollerWatchdog(tabId, request.mode || "scroller");
       sendResponse({ success: true });
     } else {
       stopScrollerWatchdog();
