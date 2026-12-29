@@ -133,14 +133,32 @@ function stopCourseScrollerLoop() {
   return { isRunning: false };
 }
 
-// Helper: true only for the currently visible question element (NetAcad keeps previous Q1..QN mcq-views hidden in DOM!)
+// Helper: true ONLY for the currently visible question element inside the viewport
+// (NetAcad keeps previous/other Q1..Q32 mcq-views mounted offscreen or inside hidden shadow ancestors!)
 function isVisibleQuestionEl(el) {
   if (!el) return false;
   try {
+    // 1. Walk up ALL ancestors piercing Shadow DOM — if any ancestor is hidden, this question is NOT active!
+    let curr = el;
+    let depth = 0;
+    while (curr && curr !== document && curr !== window && depth < 25) {
+      if (curr.hidden) return false;
+      if (curr.nodeType === 1) {
+        const cs = window.getComputedStyle ? window.getComputedStyle(curr) : null;
+        if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0")) {
+          return false;
+        }
+      }
+      curr = curr.parentElement || (curr.getRootNode ? curr.getRootNode().host : null);
+      depth++;
+    }
+
+    // 2. Must have non-zero size AND intersect the visible horizontal viewport (excludes offscreen carousel slides!)
     const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-    if (rect && (rect.width === 0 || rect.height === 0)) return false;
-    const cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
-    if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0")) return false;
+    if (!rect || rect.width < 20 || rect.height < 20) return false;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    if (rect.right <= 0 || rect.left >= vw) return false;
+
     return true;
   } catch (_) {
     return true;
@@ -195,9 +213,21 @@ async function scrapeData(currentAttempt = 1) {
           });
         } catch (_) {}
       }
-      // Prefer currently VISIBLE question elements (skip hidden previous Q1..QN kept in DOM by NetAcad)
+      // Prefer currently VISIBLE question elements (skip hidden/offscreen Q1..Q32 kept in DOM by NetAcad)
       const visibleCandidates = allCandidates.filter(isVisibleQuestionEl);
-      mcqViewElements = visibleCandidates.length > 0 ? visibleCandidates : allCandidates;
+      mcqViewElements = visibleCandidates.length > 0 ? visibleCandidates : allCandidates.slice(0, 3);
+      // Hard cap: never send more than 4 questions in one batch (prevents 413 Request Too Large & 32x quota burn!)
+      if (mcqViewElements.length > 4) {
+        // Pick the question(s) closest to the vertical center of the viewport
+        const vh = window.innerHeight || 800;
+        mcqViewElements = [...mcqViewElements]
+          .sort((a, b) => {
+            const ra = a.getBoundingClientRect();
+            const rb = b.getBoundingClientRect();
+            return Math.abs((ra.top + ra.bottom) / 2 - vh / 2) - Math.abs((rb.top + rb.bottom) / 2 - vh / 2);
+          })
+          .slice(0, 1);
+      }
       if (mcqViewElements.length === 0) {
         earlyExitReason = "No mcq-view, object-matching-view, or fill-blank-view found in any Shadow DOM root.";
       }
