@@ -1996,20 +1996,36 @@ function clickFirstUnansweredQuestionOnSubmitPage(alreadyRetriedQs = []) {
     const retriedSet = new Set(alreadyRetriedQs || []);
     const roots = [finalRoot, document, ...getShadowRoots(document)];
 
-    for (const root of roots) {
-      const txt = (root.innerText || root.textContent || "").toLowerCase();
-      if (!txt.includes("unanswered question")) continue;
+    // Check across ALL shadow roots whether the Submit page reports unanswered questions
+    const hasUnansweredText = roots.some((r) =>
+      (r.innerText || r.textContent || "").toLowerCase().includes("unanswered question")
+    );
+    if (!hasUnansweredText) return null;
 
+    // Collect all visible Q1..QN buttons across all shadow roots (prefer body buttons below header bar first)
+    const bodyQBtns = [];
+    const headerQBtns = [];
+    const seen = new Set();
+
+    for (const root of roots) {
       const btns = Array.from(root.querySelectorAll("button, a, [role='button']"));
       for (const btn of btns) {
-        if (btn.disabled || btn.offsetParent === null) continue;
+        if (seen.has(btn) || btn.disabled || btn.offsetParent === null) continue;
+        seen.add(btn);
         const label = (btn.innerText || btn.textContent || "").trim();
         if (/^Q\d+$/i.test(label) && !retriedSet.has(label.toUpperCase())) {
-          console.log(`NetAcad Quiz: Found unanswered question "${label}" on Submit page — jumping back to answer it!`);
-          dispatchFullClickSequence(btn);
-          return label.toUpperCase();
+          const rect = btn.getBoundingClientRect ? btn.getBoundingClientRect() : null;
+          if (rect && rect.top > 180) bodyQBtns.push({ btn, label: label.toUpperCase() });
+          else headerQBtns.push({ btn, label: label.toUpperCase() });
         }
       }
+    }
+
+    const pick = bodyQBtns[0] || headerQBtns[0];
+    if (pick) {
+      console.log(`NetAcad Quiz: Found unanswered question "${pick.label}" on Submit page — jumping back to answer it!`);
+      dispatchFullClickSequence(pick.btn);
+      return pick.label;
     }
   } catch (_) {}
   return null;
