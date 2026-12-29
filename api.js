@@ -214,6 +214,8 @@ function safeParseJsonResponse(rawText) {
   }
 
   let clean = rawText.trim();
+  // Strip <think>...</think> blocks produced by reasoning models (e.g. DeepSeek-R1, Nemotron, Qwen)
+  clean = clean.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   if (clean.includes("```")) {
     clean = clean.replace(/^```(?:json)?\n?/i, "").replace(/\n?```$/i, "").trim();
   }
@@ -304,7 +306,7 @@ async function callGroqApi(prompt, apiKey, modelName, useJsonMode = false) {
     payload.response_format = { type: "json_object" };
   }
 
-  const response = await extensionFetch(url, {
+  let response = await extensionFetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -312,6 +314,18 @@ async function callGroqApi(prompt, apiKey, modelName, useJsonMode = false) {
     },
     body: JSON.stringify(payload),
   });
+
+  if (!response.ok && response.status === 400 && useJsonMode) {
+    delete payload.response_format;
+    response = await extensionFetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(payload),
+    });
+  }
 
   if (!response.ok) {
     const errorText = await response.text();
@@ -352,7 +366,7 @@ async function callOpenAiApi(prompt, apiKey, modelName, useJsonMode = false, ima
     payload.response_format = { type: "json_object" };
   }
 
-  const response = await extensionFetch(url, {
+  let response = await extensionFetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -360,6 +374,18 @@ async function callOpenAiApi(prompt, apiKey, modelName, useJsonMode = false, ima
     },
     body: JSON.stringify(payload),
   });
+
+  if (!response.ok && response.status === 400 && useJsonMode) {
+    delete payload.response_format;
+    response = await extensionFetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(payload),
+    });
+  }
 
   if (!response.ok) {
     const errorText = await response.text();
@@ -438,7 +464,7 @@ async function callOpenRouterApi(prompt, apiKey, modelName, useJsonMode = false,
     payload.response_format = { type: "json_object" };
   }
 
-  const response = await extensionFetch(url, {
+  let response = await extensionFetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -448,6 +474,21 @@ async function callOpenRouterApi(prompt, apiKey, modelName, useJsonMode = false,
     },
     body: JSON.stringify(payload),
   });
+
+  // Many OpenRouter :free models reject response_format: json_object (400) — retry cleanly without it!
+  if (!response.ok && response.status === 400 && useJsonMode) {
+    delete payload.response_format;
+    response = await extensionFetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+        "HTTP-Referer": "https://netacad.com",
+        "X-Title": "NetAcad AutoAnswer",
+      },
+      body: JSON.stringify(payload),
+    });
+  }
 
   if (!response.ok) {
     const errorText = await response.text();
@@ -587,7 +628,7 @@ async function callOpenRouterDecisionsApi(state, questionsDict, apiKey, modelNam
     questions: questionsDict,
   };
 
-  const response = await extensionFetch(url, {
+  let response = await extensionFetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -597,6 +638,21 @@ async function callOpenRouterDecisionsApi(state, questionsDict, apiKey, modelNam
     },
     body: JSON.stringify(payload),
   });
+
+  // Many OpenRouter :free models reject response_format: json_object (400) — retry cleanly without it!
+  if (!response.ok && response.status === 400 && useJsonMode) {
+    delete payload.response_format;
+    response = await extensionFetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+        "HTTP-Referer": "https://netacad.com",
+        "X-Title": "NetAcad AutoAnswer",
+      },
+      body: JSON.stringify(payload),
+    });
+  }
 
   if (!response.ok) {
     const errorText = await response.text();
@@ -957,6 +1013,7 @@ async function getAiAnswersForBatch(questionsWithAnswers, overrideApiKey = null)
 
     return { answers: answersArray };
   } catch (error) {
+    logDebug("BATCH-ERR", error ? error.message : String(error));
     console.error("NetAcad API Engine: Batch question error:", error);
     return { error: `Error: AI API call failed — ${error.message}` };
   }
