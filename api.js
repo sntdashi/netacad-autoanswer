@@ -177,9 +177,9 @@ function inferCourseSubject() {
 
 function extractRequiredChoiceCount(questionText) {
   const txt = (questionText || "").toLowerCase();
-  if (/choose\s+two|select\s+two|pilih\s+dua|\(2\)/.test(txt)) return 2;
-  if (/choose\s+three|select\s+three|pilih\s+tiga|\(3\)/.test(txt)) return 3;
-  if (/choose\s+four|select\s+four|pilih\s+empat|\(4\)/.test(txt)) return 4;
+  if (/choose\s+two|select\s+two|which\s+two|pilih\s+dua|\(2\)/.test(txt)) return 2;
+  if (/choose\s+three|select\s+three|which\s+three|pilih\s+tiga|\(3\)/.test(txt)) return 3;
+  if (/choose\s+four|select\s+four|which\s+four|pilih\s+empat|\(4\)/.test(txt)) return 4;
   return null;
 }
 

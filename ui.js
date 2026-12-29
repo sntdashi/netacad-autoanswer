@@ -611,10 +611,13 @@ function dispatchFullClickSequence(targetElement) {
     if (typeof targetElement.focus === "function") targetElement.focus();
     targetElement.dispatchEvent(new MouseEvent("mouseup", opts));
     targetElement.dispatchEvent(new PointerEvent("pointerup", opts));
+    // NOTE: .click() ALREADY dispatches a bubbling MouseEvent('click')!
+    // Firing a second dispatchEvent(new MouseEvent('click')) immediately toggles checkboxes/accordions back OFF!
     targetElement.click();
-    targetElement.dispatchEvent(new MouseEvent("click", opts));
   } catch (err) {
-    targetElement.click();
+    try {
+      targetElement.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+    } catch (_) {}
   }
 }
 
@@ -1739,20 +1742,59 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
       }
     }
 
+    // Helper: accurately check whether a checkbox/radio/mat-checkbox/mat-radio-button is currently selected
+    function getRealInput(cand) {
+      if (!cand) return null;
+      if (cand.inputEl && cand.inputEl.tagName === "INPUT") return cand.inputEl;
+      if (cand.inputEl && typeof cand.inputEl.querySelector === "function") {
+        const inner = cand.inputEl.querySelector("input[type='checkbox'], input[type='radio']");
+        if (inner) return inner;
+      }
+      if (cand.node && typeof cand.node.querySelector === "function") {
+        const inner = cand.node.querySelector("input[type='checkbox'], input[type='radio']");
+        if (inner) return inner;
+      }
+      return null;
+    }
+
+    function isOptionChecked(cand) {
+      if (!cand) return false;
+      const realInput = getRealInput(cand);
+      if (realInput && typeof realInput.checked === "boolean") return realInput.checked;
+      const el = cand.inputEl || cand.node;
+      if (!el) return false;
+      if (el.getAttribute && el.getAttribute("aria-checked") === "true") return true;
+      const cls = (el.className || "").toString().toLowerCase();
+      return cls.includes("mat-checkbox-checked") || cls.includes("mat-radio-checked") || cls.includes("is-selected");
+    }
+
+    function getClickTarget(cand) {
+      const realInput = getRealInput(cand);
+      if (realInput) return realInput;
+      if (cand.labelEl) return cand.labelEl;
+      return cand.inputEl || cand.node;
+    }
+
     // For multi-select: deselect ALL currently-selected options before re-selecting
     // This clears stale prior selections so only AI-chosen options end up checked
     if (isMultiSelect) {
       parsedCandidates.forEach((cand) => {
-        if (cand.inputEl && cand.inputEl.checked) {
-          dispatchFullClickSequence(cand.inputEl);
-          cand.inputEl.checked = false;
-          cand.inputEl.dispatchEvent(new Event("change", { bubbles: true }));
-          cand.inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+        if (isOptionChecked(cand)) {
+          const target = getClickTarget(cand);
+          dispatchFullClickSequence(target);
+          const realInput = getRealInput(cand);
+          if (realInput && realInput.checked) {
+            realInput.checked = false;
+            realInput.dispatchEvent(new Event("input", { bubbles: true }));
+            realInput.dispatchEvent(new Event("change", { bubbles: true }));
+          }
         }
       });
     }
 
     let matchedCount = 0;
+    const selectedLabels = [];
+    const alreadyPickedCands = new Set();
     effectiveTargetAnswers.forEach((targetAns, tIdx) => {
       if (!targetAns) return;
 
@@ -1761,6 +1803,7 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
       let highestScore = 0;
 
       parsedCandidates.forEach((cand) => {
+        if (alreadyPickedCands.has(cand)) return;
         let score = 0;
         const candRawLower = cand.rawText.trim().toLowerCase();
 
@@ -1804,14 +1847,14 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
       if (!bestMatch || highestScore < 78) {
         if (/^[1-9]\d*$/.test(targetAns) && !hasAnyOptionText) {
           const numIdx = parseInt(targetAns, 10) - 1;
-          if (numIdx >= 0 && numIdx < parsedCandidates.length) {
+          if (numIdx >= 0 && numIdx < parsedCandidates.length && !alreadyPickedCands.has(parsedCandidates[numIdx])) {
             bestMatch = parsedCandidates[numIdx];
             highestScore = 75;
             console.log(`NetAcad UI: Positional number fallback matched target "${targetAns}" to option #${numIdx + 1} ("${bestMatch.rawText}")`);
           }
         } else if (/^[a-z]$/i.test(targetAns) && !hasAnyOptionText) {
           const letterIdx = targetAns.toLowerCase().charCodeAt(0) - 97;
-          if (letterIdx >= 0 && letterIdx < parsedCandidates.length) {
+          if (letterIdx >= 0 && letterIdx < parsedCandidates.length && !alreadyPickedCands.has(parsedCandidates[letterIdx])) {
             bestMatch = parsedCandidates[letterIdx];
             highestScore = 75;
             console.log(`NetAcad UI: Positional letter fallback matched target "${targetAns}" to option #${letterIdx + 1} ("${bestMatch.rawText}")`);
@@ -1822,27 +1865,36 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
       // No Tier 4 Direct Index Fallback — if confidence score is low (<78), do NOT click a random option!
 
       if (bestMatch && highestScore >= 78) {
+        alreadyPickedCands.add(bestMatch);
         console.debug(`NetAcad UI: Auto-selecting option "${bestMatch.rawText}" for target "${targetAns}" (Score: ${highestScore})`);
 
-        if (bestMatch.inputEl) {
-          if (!bestMatch.inputEl.checked) {
-            dispatchFullClickSequence(bestMatch.inputEl);
-            bestMatch.inputEl.checked = true;
-            bestMatch.inputEl.dispatchEvent(new Event("change", { bubbles: true }));
-            bestMatch.inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+        if (!isOptionChecked(bestMatch)) {
+          const clickTarget = getClickTarget(bestMatch);
+          dispatchFullClickSequence(clickTarget);
+          // Fallback ONLY if the single click did not toggle the checkbox/radio to checked
+          if (!isOptionChecked(bestMatch)) {
+            if (bestMatch.labelEl && bestMatch.labelEl !== clickTarget) {
+              dispatchFullClickSequence(bestMatch.labelEl);
+            }
           }
+          const realInput = getRealInput(bestMatch);
+          if (realInput && !realInput.checked) {
+            realInput.checked = true;
+            realInput.dispatchEvent(new Event("input", { bubbles: true }));
+            realInput.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        }
 
-          // For single-select: uncheck any other option that is currently checked
-          if (bestMatch.inputEl.type === "radio" || bestMatch.inputEl.tagName.toLowerCase() === "mat-radio-button") {
-            parsedCandidates.forEach((other) => {
-              if (other !== bestMatch && other.inputEl && other.inputEl.checked) {
-                other.inputEl.checked = false;
-                other.inputEl.dispatchEvent(new Event("change", { bubbles: true }));
-              }
-            });
-          }
-        } else {
-          dispatchFullClickSequence(bestMatch.node);
+        // For single-select: ensure no other radio remains checked
+        const realBest = getRealInput(bestMatch);
+        if (!isMultiSelect && realBest && realBest.type === "radio") {
+          parsedCandidates.forEach((other) => {
+            const otherInput = getRealInput(other);
+            if (other !== bestMatch && otherInput && otherInput.checked) {
+              otherInput.checked = false;
+              otherInput.dispatchEvent(new Event("change", { bubbles: true }));
+            }
+          });
         }
 
         const highlightEl = bestMatch.node;
@@ -1850,11 +1902,18 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
         highlightEl.style.backgroundColor = "rgba(16, 185, 129, 0.15)";
         highlightEl.style.borderRadius = "6px";
         highlightEl.style.transition = "all 0.2s ease-in-out";
+        selectedLabels.push((bestMatch.rawText || targetAns).slice(0, 30));
         matchedCount++;
       } else {
         console.warn(`NetAcad UI: Could not find any candidate option in DOM for target answer: "${targetAns}"`);
       }
     });
+
+    const verifiedCheckedCount = parsedCandidates.filter(isOptionChecked).length;
+    const logFn = typeof window !== "undefined" && typeof window.logDebug === "function" ? window.logDebug : null;
+    if (logFn) {
+      logFn("SELECT", `${isMultiSelect ? "MULTI" : "SINGLE"} matched=${matchedCount}/${effectiveTargetAnswers.length} checked=${verifiedCheckedCount} picked=[${selectedLabels.join(" | ")}]`);
+    }
     return matchedCount;
   } catch (err) {
     console.error("NetAcad UI: Auto-select error:", err);

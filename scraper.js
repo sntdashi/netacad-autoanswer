@@ -704,14 +704,18 @@ async function runAutonomousLoop() {
       const confirmFn = resolveFn("confirmAndSubmitFinalAssessment");
       const unansweredFn = resolveFn("clickFirstUnansweredQuestionOnSubmitPage");
 
-      // 0a. If user clicked Quiz Only on a FAILED Result Page ("You have not passed"), learn from score, Reset once & retake!
+      // 0a. If on a FAILED Result Page ("You have not passed"), Reset & retake!
+      // Only learn from score if we actually answered questions in this run (loopIteration > 0);
+      // if we started directly on an old Result Page (loopIteration === 0), reset cleanly WITHOUT poisoning memory!
       if (!didAutoResetFailedQuiz && !isCourseScrollerRunning && detectFailedFn && detectFailedFn() && clickResetFn) {
-        didAutoResetFailedQuiz = true;
-        learnFromCurrentQuizResult();
+        if (loopIteration > 0) {
+          didAutoResetFailedQuiz = true;
+          learnFromCurrentQuizResult();
+        }
         currentQuizAttemptHistory = [];
         apiAnswerCache.clear();
         if (clickResetFn()) {
-          setLivePhase("AUDITING & RESETTING...");
+          setLivePhase(loopIteration > 0 ? "AUDITING & RESETTING..." : "RESETTING QUIZ...");
           await waitMs(800);
           await waitForNextQuestionOrFinalPage("", 3500);
           lastQuestionSnippet = "";
