@@ -281,7 +281,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 22000);
+    const timeoutId = setTimeout(() => controller.abort(), 11000);
 
     fetch(url, {
       method,

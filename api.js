@@ -13,7 +13,7 @@ function sanitizeModelName(model, fallback) {
 
 // Route fetch calls through background service worker with a hard 25s timeout so a stalled request NEVER hangs forever
 async function extensionFetch(url, options = {}) {
-  const TIMEOUT_MS = 25000;
+  const TIMEOUT_MS = 12000;
   if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
     try {
       const proxyRes = await new Promise((resolve, reject) => {
@@ -151,23 +151,16 @@ Options / Available items:
 ${answers.map((a, i) => `${i + 1}. ${a}`).join("\n")}
 
 INSTRUCTIONS:
-1. First write a concise step-by-step analysis in "reasoning" (check VLANs, broadcast domains, subnet math, exhibit topology, or code output carefully).
-2. Confirm the question type in "type":
-   - DOM-detected hint: "${inferredType}"
-   - Valid types: "MCQ_SINGLE", "MCQ_MULTIPLE", "OBJECT_MATCHING", "FILL_IN_BLANK"
+1. Write a VERY BRIEF reason (max 10 words) in "reason".
+2. Confirm question type in "type" (hint: "${inferredType}"; valid: "MCQ_SINGLE", "MCQ_MULTIPLE", "OBJECT_MATCHING", "FILL_IN_BLANK").
 3. Put the exact final answer in "answer":
-   - For MCQ_SINGLE: exact option text of the single correct answer.
-   - For MCQ_MULTIPLE: ALL correct option texts, each separated by ' /// '.
-   - For OBJECT_MATCHING: 'A: <exact text> /// B: <exact text> /// C: <exact text>'. Use exact text from options list.
-   - For FILL_IN_BLANK: the answer text to type.
-   - For numbers, IP addresses, subnet masks, device names (e.g. PC4), or CLI commands: return the EXACT string as shown in the option list.
+   - MCQ_SINGLE: exact option text.
+   - MCQ_MULTIPLE: ALL correct options separated by ' /// '.
+   - OBJECT_MATCHING: 'A: <exact text> /// B: <exact text>'.
+   - FILL_IN_BLANK: exact text to type.
 
-Output ONLY valid JSON in this exact format:
-{
-  "reasoning": "brief step-by-step technical reasoning",
-  "type": "${inferredType}",
-  "answer": "exact answer string"
-}`;
+Output ONLY valid JSON:
+{"reason":"max 10 words","type":"${inferredType}","answer":"exact answer string"}`;
 }
 
 function buildBatchPrompt(questionsWithAnswers, hasImages = false) {
@@ -190,19 +183,11 @@ ${q.answers.map((a, i) => `${i + 1}. ${a}`).join("\n")}`;
 ${formattedQuestions}
 
 CRITICAL INSTRUCTIONS:
-- For each question, first write a concise step-by-step technical analysis in "reasoning", then put the exact answer in "answer".
-- Honor "DOM-DETECTED TYPE" unless question wording clearly contradicts it.
-- For MCQ_SINGLE: return one exact option text.
-- For MCQ_MULTIPLE: return ALL correct options separated by ' /// '. Select every answer that applies.
-- For OBJECT_MATCHING: output ALL pairs: 'A: <exact option text> /// B: <exact option text>'.
-- For numbers, IP addresses, subnet masks, device names, or CLI commands: return the EXACT string as shown in the option list.
-- Return ONLY a valid JSON object matching this exact schema (with ${questionsWithAnswers.length} items in the exact same order):
-{
-  "results": [
-    { "reasoning": "brief step-by-step analysis", "type": "MCQ_SINGLE", "answer": "exact option text" }
-  ]
-}
-No markdown fences, no commentary outside JSON.`;
+- Keep "reason" ultra-brief (max 10 words per question) for speed.
+- Honor "DOM-DETECTED TYPE" unless wording contradicts it.
+- MCQ_SINGLE: exact option text. MCQ_MULTIPLE: ALL correct options separated by ' /// '. OBJECT_MATCHING: 'A: <exact text> /// B: <exact text>'.
+- Return ONLY valid JSON with ${questionsWithAnswers.length} item(s) in order:
+{"results":[{"reason":"max 10 words","type":"MCQ_SINGLE","answer":"exact option text"}]}`;
 }
 
 // Robust JSON Extractor & Sanitizer
@@ -253,11 +238,12 @@ async function callGeminiApi(prompt, apiKey, modelName, useJsonMode = false, ima
 
   const payload = {
     contents: [{ parts }],
+    generationConfig: {
+      temperature: 0.0,
+      maxOutputTokens: 300,
+      ...(useJsonMode ? { responseMimeType: "application/json" } : {}),
+    },
   };
-
-  if (useJsonMode) {
-    payload.generationConfig = { responseMimeType: "application/json" };
-  }
 
   const response = await extensionFetch(url, {
     method: "POST",

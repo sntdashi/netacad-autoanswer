@@ -1905,7 +1905,7 @@ async function autoSubmitQuestion(mcqViewElement) {
         return true;
       }
 
-      await new Promise((r) => setTimeout(r, 180));
+      await new Promise((r) => setTimeout(r, 80));
     }
   } catch (err) {
     console.error("NetAcad UI: Auto-submit error:", err);

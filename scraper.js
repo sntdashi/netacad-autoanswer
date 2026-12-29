@@ -562,18 +562,19 @@ async function runAutonomousLoop() {
       // 2. Answer current question
       setLivePhase(`SOLVING Q${loopIteration + 1}...`);
       const scrapedOk = await scrapeData();
-      await waitMs(800);  // give NetAcad time to register selection + Submit and enable Next button
+      await waitMs(300);  // fast settle after auto-select + auto-submit
 
       if (!isAutonomousRunning) break;
       if (!scrapedOk && !(detectResultFn && detectResultFn()) && !(detectFn && detectFn())) {
         loopIteration++;
-        await waitMs(1000);
+        await waitMs(600);
         continue;
       }
 
       // 3. Re-verify result or submit page
       if (detectResultFn && detectResultFn()) {
         console.log("NetAcad Auto-Pilot: Quiz Result Page detected — quiz completed!");
+        quizFinishedCleanly = true;
         break;
       }
       if (detectFn && detectFn()) {
@@ -582,36 +583,36 @@ async function runAutonomousLoop() {
           retriedUnansweredQs.push(jumpedQ);
           lastQuestionSnippet = "";
           sameQuestionAttempts = 0;
-          await waitMs(1000);
+          await waitMs(600);
           loopIteration++;
           continue;
         }
         if (confirmFn) confirmFn();
-        await waitMs(1200);
+        await waitMs(900);
+        quizFinishedCleanly = true;
         break;
       }
 
-      // 4. Click Next Question Navigation Button
+      // 4. Fast check: did clicking Submit ALREADY auto-advance to the next question? If yes, skip Next/wait completely!
       loopIteration++;
+      const postSubmitReady = await waitForNextQuestionOrFinalPage(currentQuestionSnippet, 400);
+      if (postSubmitReady === "new_question") continue;
+      if (postSubmitReady === "quiz_result") { quizFinishedCleanly = true; break; }
+      if (postSubmitReady === "final_submit") continue;
+
       const nextBtnFn = resolveFn("clickNextQuestionButton") || resolveFn("clickNextQuestionTab");
       let moved = nextBtnFn ? nextBtnFn() : false;
 
       if (!moved) {
         if (detectResultFn && detectResultFn()) { quizFinishedCleanly = true; break; }
-        if (detectFn && detectFn()) {
-          // Loop back to top so unanswered-question rescue runs BEFORE final submit!
-          continue;
-        }
-        // Nothing to click — poll briefly before retrying
-        const readiness = await waitForNextQuestionOrFinalPage(currentQuestionSnippet, 2000);
+        if (detectFn && detectFn()) continue;
+        const readiness = await waitForNextQuestionOrFinalPage(currentQuestionSnippet, 1200);
         if (readiness === "quiz_result") { quizFinishedCleanly = true; break; }
         if (readiness === "final_submit") continue;
       } else {
-        // Clicked Next — wait until new question DOM appears (up to 4s)
-        const readiness = await waitForNextQuestionOrFinalPage(currentQuestionSnippet, 4000);
+        const readiness = await waitForNextQuestionOrFinalPage(currentQuestionSnippet, 2500);
         if (readiness === "quiz_result") { quizFinishedCleanly = true; break; }
         if (readiness === "final_submit") continue;
-        // readiness === "timeout" is fine — scrapeData will retry on its own
       }
     }
   } finally {
