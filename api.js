@@ -656,14 +656,15 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
         lowerErr.includes("overloaded") ||
         lowerErr.includes("timed out");
 
-      // Cooldown quota-exhausted / 404 model for 5 minutes so future questions skip it immediately!
-      if (isRateLimit || isModelNotFound) {
-        quotaCooldownMap.set(`${provider}:${activeModel}`, Date.now() + QUOTA_COOLDOWN_MS);
+      // Cooldown ANY broken model (429 quota, 404 not found, 503 high demand, or 504 timeout) so we NEVER waste 40-60s retrying it on every question!
+      if (isRateLimit || isModelNotFound || isTransientServer) {
+        const cooldownDuration = isTransientServer && !isRateLimit ? 3 * 60 * 1000 : QUOTA_COOLDOWN_MS;
+        quotaCooldownMap.set(`${provider}:${activeModel}`, Date.now() + cooldownDuration);
       }
 
       // If switching to another model in the same provider, do it immediately (100ms).
-      // If NOT switching models and quota is hard-exhausted, fail over to backup provider IMMEDIATELY instead of sleeping 12s!
-      if (isHardQuotaExhausted && !willSwitchModel) {
+      // If NOT switching models and a backup provider is configured, fail over IMMEDIATELY (0ms) instead of wasting 30-60s retrying a 503/504/429 server!
+      if (!willSwitchModel && (isHardQuotaExhausted || isTransientServer || isRateLimit)) {
         const backupResult = await tryBackupProviders(cfg, provider, prompt, useJsonMode, images);
         if (backupResult !== null) return backupResult;
       }

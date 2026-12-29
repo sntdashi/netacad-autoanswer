@@ -228,10 +228,10 @@ async function scrapeData(currentAttempt = 1) {
       }
       // Prefer currently VISIBLE question elements (skip hidden/offscreen Q1..Q32 kept in DOM by NetAcad)
       const visibleCandidates = allCandidates.filter(isVisibleQuestionEl);
-      mcqViewElements = visibleCandidates.length > 0 ? visibleCandidates : allCandidates.slice(0, 3);
-      // Hard cap: never send more than 4 questions in one batch (prevents 413 Request Too Large & 32x quota burn!)
-      if (mcqViewElements.length > 4) {
-        // Pick the question(s) closest to the vertical center of the viewport
+      mcqViewElements = visibleCandidates.length > 0 ? visibleCandidates : allCandidates.slice(0, 1);
+      // During Quiz Auto-Pilot (single-question Q1|Q2|Q3 pager), ALWAYS target only the 1 question closest to viewport center
+      // so transitioning Q1+Q2 never get batched or re-submitted together!
+      if (mcqViewElements.length > 1 && (isAutonomousRunning || mcqViewElements.length > 4)) {
         const vh = window.innerHeight || 800;
         mcqViewElements = [...mcqViewElements]
           .sort((a, b) => {

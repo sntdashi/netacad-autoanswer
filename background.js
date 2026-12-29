@@ -110,12 +110,16 @@ function startScrollerWatchdog(tabId, mode = "scroller") {
               });
               watchdogState.idleStrikes = 0;
             } else if (activeMode === "scroller" && watchdogState.idleStrikes >= 3) {
-              chrome.tabs.sendMessage(targetTabId, { action: "performTopFrameToCAdvance", visitedTopics: [] }, { frameId: 0 }, (navRes) => {
-                void chrome.runtime.lastError;
-                if (navRes && navRes.hasToC && !navRes.navigated) {
-                  console.log("NetAcad Watchdog: All topics completed — stopping watchdog.");
-                  stopScrollerWatchdog();
-                }
+              // Read persisted scrollerVisitedTopics so Watchdog NEVER jumps back to already-visited stuck quizzes (e.g. STP <-> SLAAC ping-pong)!
+              chrome.storage.local.get(["scrollerVisitedTopics"], (st) => {
+                const visited = Array.isArray(st && st.scrollerVisitedTopics) ? st.scrollerVisitedTopics : [];
+                chrome.tabs.sendMessage(targetTabId, { action: "performTopFrameToCAdvance", visitedTopics: visited }, { frameId: 0 }, (navRes) => {
+                  void chrome.runtime.lastError;
+                  if (navRes && navRes.hasToC && !navRes.navigated) {
+                    console.log("NetAcad Watchdog: All topics completed — stopping watchdog.");
+                    stopScrollerWatchdog();
+                  }
+                });
               });
               watchdogState.idleStrikes = 0;
             }
@@ -123,7 +127,7 @@ function startScrollerWatchdog(tabId, mode = "scroller") {
         });
       });
     });
-  }, 3500);
+  }, 8000);
 }
 
 // Stop watchdog if user closes the tab or manually reloads the top NetAcad page
@@ -296,7 +300,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       })
       .catch((err) => {
         clearTimeout(timeoutId);
-        const msg = err && err.name === "AbortError" ? "API request timed out (22s)" : (err ? err.message : String(err));
+        const msg = err && err.name === "AbortError" ? "API request timed out (11s)" : (err ? err.message : String(err));
         sendResponse({ ok: false, status: 504, text: "", error: msg });
       });
 
