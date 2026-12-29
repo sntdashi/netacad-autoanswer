@@ -30,7 +30,12 @@ let isScrapeInFlight = false;
 let isCourseScrollerRunning = false;
 let scrollerCurrentSection = 0;   // current section index being processed
 let scrollerTotalSections = 0;    // total sections discovered from ToC
+let netacadLivePhase = "";        // live human-readable status for floating HUD
 const apiAnswerCache = new LruCache(50);
+
+function setLivePhase(text) {
+  netacadLivePhase = text || "";
+}
 
 // Lightweight fingerprint: hash of question count + first chars of each question
 function getQuestionsFingerprint(questionsDataArray) {
@@ -106,8 +111,14 @@ function stopAutonomousLoop() {
 
 function stopCourseScrollerLoop() {
   isCourseScrollerRunning = false;
+  setLivePhase("");
   if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
     chrome.storage.local.set({ courseScrollerAutoResume: false, scrollerVisitedTopics: [] });
+  }
+  if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
+    chrome.runtime.sendMessage({ action: "setScrollerWatchdog", enabled: false }, () => {
+      void chrome.runtime.lastError;
+    });
   }
   console.log("NetAcad AutoAnswer: Course Scroller STOPPED");
   return { isRunning: false };
@@ -608,7 +619,15 @@ async function runCourseScrollerLoop() {
   }
 
   isCourseScrollerRunning = true;
+  setLivePhase("STARTING SCROLLER...");
   console.log("NetAcad AutoAnswer: Starting Efficient Course Scroller...");
+
+  // Arm background Watchdog so if NetAcad reloads the iframe or drops context, it auto-revives!
+  if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
+    chrome.runtime.sendMessage({ action: "setScrollerWatchdog", enabled: true }, () => {
+      void chrome.runtime.lastError;
+    });
+  }
 
   // Persist auto-resume flag so Course Scroller continues automatically if NetAcad reloads the iframe on section switch
   let visitedTopics = [];
@@ -654,6 +673,7 @@ async function runCourseScrollerLoop() {
         console.log(`NetAcad AutoAnswer: Course Scroller processing section #${iterations + 1}`);
 
         // 0. Wait until the current section's content & components have actually finished loading
+        setLivePhase("WAITING FOR PAGE...");
         await waitForSectionContentReady("", 6000);
         if (!isCourseScrollerRunning) break;
         const pageFingerprintBeforeNav = getCurrentPageContentFingerprint();
@@ -661,6 +681,7 @@ async function runCourseScrollerLoop() {
         // 1. CHECK FOR QUIZ FIRST! Never click "Check"/scroll/leave before finishing a quiz 100%!
         const startQuizBtnFn = resolveFn("clickQuizStartButtonIfPresent");
         if (startQuizBtnFn && startQuizBtnFn()) {
+          setLivePhase("STARTING QUIZ...");
           await waitMsScroller(1500); // wait for quiz questions to render after clicking Start
         }
 
@@ -677,6 +698,7 @@ async function runCourseScrollerLoop() {
             visitedTopics.push(retryKey);
             apiAnswerCache.clear(); // clear old answers so Vision/AI re-evaluates fresh
             if (clickResetFn()) {
+              setLivePhase("RESETTING QUIZ...");
               console.log("NetAcad Course Scroller: Resetting failed quiz to retake with AI...");
               await waitMsScroller(1500);
               isFailedResult = false;
@@ -688,15 +710,18 @@ async function runCourseScrollerLoop() {
         const isQuizPage = !!(hasQuizFn && hasQuizFn());
 
         if (isQuizPage && !isAlreadyQuizResult) {
+          setLivePhase("SOLVING QUIZ (AI)...");
           console.log("NetAcad Course Scroller: Quiz detected — pausing scroll and running full Quiz Auto-Pilot until finished!");
           await recordPageData();
           // Delegate completely to the full Quiz Auto-Pilot loop (waits for DOM readiness, submits every question, confirms Final Submit)
           await runAutonomousLoop();
           if (!isCourseScrollerRunning) break;
           // Wait for ResultPage & NetAcad backend to register the score
+          setLivePhase("SAVING QUIZ SCORE...");
           await waitMsScroller(1800);
         } else if (!isAlreadyQuizResult) {
           // 2. Non-quiz page (Reading / Video / Lab / Activity): videos + interactive widgets + scroll
+          setLivePhase("VIDEOS & LABS...");
           const videoFn = resolveFn("autoCompleteVideosOnPage");
           if (videoFn) await videoFn();
 
@@ -720,6 +745,7 @@ async function runCourseScrollerLoop() {
           await recordPageData();
 
           // 3. Multi-Container Calm Page Scroll
+          setLivePhase("SCROLLING PAGE...");
           const scrollFn = resolveFn("autoScrollModulePage");
           if (scrollFn) await scrollFn();
 
@@ -748,6 +774,7 @@ async function runCourseScrollerLoop() {
         if (!isCourseScrollerRunning) break;
 
         // 4. Instant ToC Advancement to next incomplete section (with async expand + cross-frame top-ToC + right-edge '>' fallback)
+        setLivePhase("NEXT TOPIC...");
         const navFn = resolveFn("navigateToFirstIncompleteLevel3Item");
         const fallbackNavFn = resolveFn("navigateToNextSubModule");
 
@@ -803,8 +830,16 @@ async function runCourseScrollerLoop() {
     isCourseScrollerRunning = false;
     scrollerCurrentSection = 0;
     scrollerTotalSections = 0;
-    if (completedAllTopics && typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-      chrome.storage.local.set({ courseScrollerAutoResume: false, scrollerVisitedTopics: [] });
+    setLivePhase("");
+    if (completedAllTopics) {
+      if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.set({ courseScrollerAutoResume: false, scrollerVisitedTopics: [] });
+      }
+      if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
+        chrome.runtime.sendMessage({ action: "setScrollerWatchdog", enabled: false }, () => {
+          void chrome.runtime.lastError;
+        });
+      }
     }
     console.log("NetAcad AutoAnswer: Course Scroller finished.");
   }
@@ -1107,6 +1142,7 @@ const scraperStateDescriptors = {
   isScrapeInFlight:       { get: () => isScrapeInFlight,       configurable: true, enumerable: true },
   scrollerCurrentSection: { get: () => scrollerCurrentSection, configurable: true, enumerable: true },
   scrollerTotalSections:  { get: () => scrollerTotalSections,  configurable: true, enumerable: true },
+  netacadLivePhase:       { get: () => netacadLivePhase,       configurable: true, enumerable: true },
 };
 
 if (typeof window !== "undefined") {

@@ -39,6 +39,104 @@ chrome.commands.onCommand.addListener((command) => {
 // Track short-lived auto-close window for Lab/PDF resource tabs opened by Course Scroller
 let autoCloseResourceState = { openerTabId: null, expiresAt: 0 };
 
+// ── EXTREME-MODE SCROLLER WATCHDOG ──
+// Prevents Course Scroller from EVER dying silently when NetAcad reloads iframes or swaps SPA views.
+let watchdogState = {
+  activeTabId: null,
+  idleStrikes: 0,
+  timerId: null,
+};
+
+function stopScrollerWatchdog() {
+  watchdogState.activeTabId = null;
+  watchdogState.idleStrikes = 0;
+  if (watchdogState.timerId) {
+    clearInterval(watchdogState.timerId);
+    watchdogState.timerId = null;
+  }
+}
+
+function startScrollerWatchdog(tabId) {
+  if (!tabId) return;
+  watchdogState.activeTabId = tabId;
+  watchdogState.idleStrikes = 0;
+  if (watchdogState.timerId) clearInterval(watchdogState.timerId);
+
+  watchdogState.timerId = setInterval(() => {
+    const targetTabId = watchdogState.activeTabId;
+    if (!targetTabId) {
+      stopScrollerWatchdog();
+      return;
+    }
+
+    if (!chrome.webNavigation || typeof chrome.webNavigation.getAllFrames !== "function") return;
+    chrome.webNavigation.getAllFrames({ tabId: targetTabId }, (frames) => {
+      if (chrome.runtime.lastError || !frames || frames.length === 0) {
+        stopScrollerWatchdog();
+        return;
+      }
+
+      let pending = frames.length;
+      let anyRunning = false;
+      let anyPaused = false;
+      let contentFrameId = null;
+
+      frames.forEach((frame) => {
+        chrome.tabs.sendMessage(targetTabId, { action: "getStatus" }, { frameId: frame.frameId }, (res) => {
+          void chrome.runtime.lastError;
+          if (res) {
+            if (res.isScrollRunning || res.isAutoRunning) anyRunning = true;
+            if (res.isPaused) anyPaused = true;
+            if (res.hasAppRoot) contentFrameId = frame.frameId;
+          }
+          pending--;
+          if (pending === 0) {
+            if (anyRunning || anyPaused) {
+              watchdogState.idleStrikes = 0;
+              return;
+            }
+            watchdogState.idleStrikes++;
+            console.log(`NetAcad Watchdog: No active scroller detected (strike ${watchdogState.idleStrikes}/3).`);
+            if (contentFrameId !== null) {
+              // Revive Course Scroller in the curriculum content frame!
+              chrome.tabs.sendMessage(targetTabId, { action: "runCourseScroller" }, { frameId: contentFrameId }, () => {
+                void chrome.runtime.lastError;
+              });
+              watchdogState.idleStrikes = 0;
+            } else if (watchdogState.idleStrikes >= 3) {
+              // No app-root frame mounted for ~12s — ask top frame to advance ToC to next incomplete item
+              chrome.tabs.sendMessage(targetTabId, { action: "performTopFrameToCAdvance", visitedTopics: [] }, { frameId: 0 }, (navRes) => {
+                void chrome.runtime.lastError;
+                if (navRes && navRes.hasToC && !navRes.navigated) {
+                  console.log("NetAcad Watchdog: All topics completed — stopping watchdog.");
+                  stopScrollerWatchdog();
+                }
+              });
+              watchdogState.idleStrikes = 0;
+            }
+          }
+        });
+      });
+    });
+  }, 4000);
+}
+
+// Stop watchdog if user closes the tab or manually reloads the top NetAcad page
+if (chrome.tabs && chrome.tabs.onRemoved) {
+  chrome.tabs.onRemoved.addListener((closedTabId) => {
+    if (closedTabId === watchdogState.activeTabId) stopScrollerWatchdog();
+  });
+}
+if (chrome.webNavigation && chrome.webNavigation.onCommitted) {
+  chrome.webNavigation.onCommitted.addListener((details) => {
+    if (details.tabId === watchdogState.activeTabId && details.frameId === 0 && details.transitionType === "reload") {
+      console.log("NetAcad Watchdog: Manual top-frame reload detected — stopping watchdog.");
+      stopScrollerWatchdog();
+      chrome.storage.local.set({ courseScrollerAutoResume: false });
+    }
+  });
+}
+
 if (chrome.tabs && chrome.tabs.onCreated) {
   chrome.tabs.onCreated.addListener((tab) => {
     if (
@@ -64,6 +162,18 @@ if (chrome.tabs && chrome.tabs.onCreated) {
 }
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request && request.action === "setScrollerWatchdog") {
+    const tabId = sender.tab && sender.tab.id;
+    if (request.enabled && tabId) {
+      startScrollerWatchdog(tabId);
+      sendResponse({ success: true });
+    } else {
+      stopScrollerWatchdog();
+      sendResponse({ success: true });
+    }
+    return true;
+  }
+
   if (request && request.action === "armAutoCloseResourceTabs") {
     const tabId = sender.tab && sender.tab.id;
     const durationMs = typeof request.durationMs === "number" ? request.durationMs : 4000;

@@ -2088,11 +2088,17 @@ function clickNextQuestionButton() {
         "button, a, input[type='button'], .button, mat-button"
       ));
       const nextBtn = buttons.find((b) => {
+        if (b.disabled || b.offsetParent === null) return false;
         const text = (b.innerText || b.value || b.getAttribute("aria-label") || b.getAttribute("title") || "").trim().toLowerCase();
+        if (text.includes("module") || text.includes("section") || text.includes("course") || text.includes("prev") || text.includes("back")) {
+          return false;
+        }
         return (
           text === ">" ||
+          text === "›" ||
           text === "next" ||
           text === "next question" ||
+          text === "next page" ||
           text === "lanjut" ||
           text === "berikutnya" ||
           b.classList.contains("nav-next") ||
@@ -2106,6 +2112,11 @@ function clickNextQuestionButton() {
         console.debug("NetAcad AutoAnswer: Clicked Next question button.");
         return true;
       }
+    }
+
+    // Fallback: advance directly via Q1 -> Q2 -> Q3 -> Result Page tabs in the quiz header bar
+    if (clickQuestionTabByIndex()) {
+      return true;
     }
   } catch (err) {
     console.error("NetAcad UI: Error clicking Next question button:", err);

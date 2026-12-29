@@ -159,7 +159,8 @@ function injectFloatingButton() {
     if (p && typeof p.x === "number" && typeof p.y === "number") {
       applyPosition(p.x, p.y);
     } else {
-      applyPosition(window.innerWidth - 180, window.innerHeight - 66);
+      // Position above NetAcad's bottom-right Submit button so it never blocks Submit
+      applyPosition(window.innerWidth - 76, window.innerHeight - 130);
     }
   });
 
@@ -250,6 +251,7 @@ function updateFloatingButtonState() {
   const isPaused = !!(window.isAutonomousPaused || globalThis.isAutonomousPaused);
 
   if (btn) {
+    const livePhase = window.netacadLivePhase || globalThis.netacadLivePhase || "";
     if (isAutoRunning) {
       if (isPaused) {
         btn.className = "netacad-running-btn";
@@ -257,12 +259,20 @@ function updateFloatingButtonState() {
         btn.style.setProperty("background-color", "#92400e", "important");
       } else {
         btn.className = "netacad-running-btn";
-        btn.innerHTML = `<span class="netacad-running-dot"></span> AUTO-PILOT RUNNING...`;
+        btn.textContent = "";
+        const dot = document.createElement("span");
+        dot.className = "netacad-running-dot";
+        btn.appendChild(dot);
+        btn.appendChild(document.createTextNode(" " + (livePhase || "AUTO-PILOT RUNNING...")));
         btn.style.setProperty("background-color", "#177245", "important");
       }
     } else if (isScrollRunning) {
       btn.className = "netacad-running-btn";
-      btn.innerHTML = `<span class="netacad-running-dot"></span> SCROLLER RUNNING...`;
+      btn.textContent = "";
+      const dot = document.createElement("span");
+      dot.className = "netacad-running-dot";
+      btn.appendChild(dot);
+      btn.appendChild(document.createTextNode(" " + (livePhase || "SCROLLER RUNNING...")));
       btn.style.setProperty("background-color", "#177245", "important");
     } else {
       btn.className = "";
@@ -353,33 +363,40 @@ function initMutationObserver() {
 }
 
 const autoRunScraper = async () => {
-  if (!document.querySelector("app-root")) return;
-
   if (document.readyState !== "complete") {
     await new Promise((resolve) => window.addEventListener("load", resolve, { once: true }));
   }
+
+  // On top-frame manual page load/refresh, clear auto-resume so extension waits for user click.
+  // In sub-frames (curriculum iframe reloaded by NetAcad), wait up to 12s for `app-root` to mount before resuming!
+  if (window.top === window) {
+    await chrome.storage.local.set({ courseScrollerAutoResume: false });
+  } else {
+    const localState = await chrome.storage.local.get(["courseScrollerAutoResume"]);
+    if (localState.courseScrollerAutoResume === true) {
+      let waited = 0;
+      while (!document.querySelector("app-root") && waited < 12000) {
+        await new Promise((r) => setTimeout(r, 300));
+        waited += 300;
+      }
+      if (document.querySelector("app-root")) {
+        const scrollerFn = resolveFn("runCourseScrollerLoop");
+        if (scrollerFn) {
+          console.log("NetAcad AutoAnswer: Auto-resuming Course Scroller in reloaded curriculum iframe...");
+          scrollerFn();
+          return;
+        }
+      }
+    }
+  }
+
+  if (!document.querySelector("app-root")) return;
 
   await new Promise((resolve) => setTimeout(resolve, 500));
 
   const getCfgFn = typeof getProviderConfig === "function" ? getProviderConfig : (window.getProviderConfig || null);
   const cfg = getCfgFn ? await getCfgFn() : { apiKey: "" };
   const { showAnswers } = await chrome.storage.sync.get(["showAnswers"]);
-
-  // On top-frame page load / manual refresh, ALWAYS clear auto-resume so the extension stays idle until the user clicks Start.
-  // Only inner curriculum iframes (reloaded by NetAcad when switching sub-modules during an active run) auto-resume!
-  if (window.top === window) {
-    await chrome.storage.local.set({ courseScrollerAutoResume: false });
-  } else {
-    const localState = await chrome.storage.local.get(["courseScrollerAutoResume"]);
-    if (localState.courseScrollerAutoResume === true) {
-      const scrollerFn = resolveFn("runCourseScrollerLoop");
-      if (scrollerFn) {
-        console.log("NetAcad AutoAnswer: Auto-resuming Course Scroller in reloaded curriculum iframe...");
-        scrollerFn();
-        return;
-      }
-    }
-  }
 
   const hasUsableKey = !!(cfg.apiKey || cfg.mercuryApiKey || cfg.openrouterApiKey);
   if (hasUsableKey && showAnswers !== false) {
@@ -403,7 +420,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     const isPaused = !!(window.isAutonomousPaused || globalThis.isAutonomousPaused);
     const scrollCurrent = (window.scrollerCurrentSection || globalThis.scrollerCurrentSection) || 0;
     const scrollTotal   = (window.scrollerTotalSections  || globalThis.scrollerTotalSections)  || 0;
-    sendResponse({ isAutoRunning, isScrollRunning, isPaused, scrollCurrent, scrollTotal });
+    const hasAppRoot    = !!document.querySelector("app-root");
+    const livePhase     = window.netacadLivePhase || globalThis.netacadLivePhase || "";
+    sendResponse({ isAutoRunning, isScrollRunning, isPaused, scrollCurrent, scrollTotal, hasAppRoot, livePhase });
     return true;
   }
 
