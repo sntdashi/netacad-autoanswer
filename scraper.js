@@ -404,6 +404,8 @@ async function runAutonomousLoop() {
 
   let loopIteration = 0;
   const maxLoops = 60;
+  let lastQuestionSnippet = "";
+  let sameQuestionAttempts = 0;
 
   try {
     while (isAutonomousRunning && loopIteration < maxLoops) {
@@ -426,10 +428,11 @@ async function runAutonomousLoop() {
       if (detectFn && detectFn()) {
         console.log("NetAcad AutoAnswer: Final submit page detected — confirming & submitting.");
         if (confirmFn) confirmFn();
+        await waitMs(1000);
         break;
       }
 
-      // Capture current question snippet for DOM-readiness check later
+      // Capture current question snippet for DOM-readiness & stuck-loop detection
       let currentQuestionSnippet = "";
       try {
         const appRoot = document.querySelector("app-root");
@@ -453,9 +456,25 @@ async function runAutonomousLoop() {
         }
       } catch (_) {}
 
+      // Sync exhibit/topology tab if question references "Question N Topology" (e.g. Question 2 Topology)
+      const syncTabFn = resolveFn("syncQuestionExhibitTab");
+      if (syncTabFn) syncTabFn(currentQuestionSnippet);
+
+      // Stuck-question guard: if we are still on the exact same question after 2 attempts, break cleanly instead of looping 60x!
+      if (currentQuestionSnippet && currentQuestionSnippet === lastQuestionSnippet) {
+        sameQuestionAttempts++;
+        if (sameQuestionAttempts >= 2) {
+          console.warn(`NetAcad Auto-Pilot: Stuck on same question after ${sameQuestionAttempts} attempts — exiting quiz loop cleanly.`);
+          break;
+        }
+      } else {
+        lastQuestionSnippet = currentQuestionSnippet;
+        sameQuestionAttempts = 0;
+      }
+
       // 2. Answer current question
       await scrapeData();
-      await waitMs(200);  // brief settled-state wait after auto-select + submit
+      await waitMs(800);  // give NetAcad time to register selection + Submit and enable Next button
 
       if (!isAutonomousRunning) break;
 
@@ -502,10 +521,12 @@ async function runAutonomousLoop() {
 // ─────────────────────────────────────────────
 // FUNCTION 3: EFFICIENT COURSE SCROLLER LOOP
 // ─────────────────────────────────────────────
-// Wait until NetAcad's Adapt page content (article-view / block-view) has actually loaded and spinners are gone
-async function waitForSectionContentReady(previousFingerprint = "", timeoutMs = 8000) {
-  const step = 250;
+// Wait until NetAcad's Adapt page content has fully loaded, spinners are gone, images loaded, AND DOM has stabilized (quiescence)
+async function waitForSectionContentReady(previousFingerprint = "", timeoutMs = 10000) {
+  const step = 300;
   let elapsed = 0;
+  let lastDomSignature = "";
+  let stableMs = 0;
 
   while (elapsed < timeoutMs) {
     if (!isCourseScrollerRunning) return false;
@@ -515,21 +536,49 @@ async function waitForSectionContentReady(previousFingerprint = "", timeoutMs = 
     if (!isCourseScrollerRunning) return false;
 
     try {
+      const docReady = document.readyState === "complete";
       const appRoot = document.querySelector("app-root");
       const pageView = appRoot?.shadowRoot?.querySelector("page-view");
       const spinner =
-        document.querySelector(".loading, .spinner, mat-spinner, mat-progress-spinner, [class*='loading-overlay']") ||
-        appRoot?.shadowRoot?.querySelector(".loading, .spinner, mat-spinner");
+        document.querySelector(".loading, .spinner, mat-spinner, mat-progress-spinner, [class*='loading-overlay'], [class*='skeleton']") ||
+        appRoot?.shadowRoot?.querySelector(".loading, .spinner, mat-spinner, [class*='loading']") ||
+        pageView?.shadowRoot?.querySelector(".loading, .spinner, mat-spinner, [class*='loading']");
       const isSpinning = !!(spinner && spinner.offsetParent !== null);
 
-      if (pageView?.shadowRoot && !isSpinning) {
-        const blocks = pageView.shadowRoot.querySelectorAll("article-view");
-        if (blocks.length > 0) {
+      if (docReady && pageView?.shadowRoot && !isSpinning) {
+        const articles = pageView.shadowRoot.querySelectorAll("article-view");
+        if (articles.length > 0) {
+          const textLen = (pageView.shadowRoot.textContent || "").trim().length;
           const currentSnippet = (pageView.shadowRoot.textContent || "").trim().slice(0, 120);
-          if (currentSnippet.length > 20 && (!previousFingerprint || currentSnippet !== previousFingerprint)) {
-            // Give lazy components (videos, quiz widgets, images) an extra 600ms to mount cleanly
-            await waitMsScroller(600);
-            return true;
+
+          // Count total block-views and check if all visible images have finished loading
+          let blockCount = 0;
+          let pendingImages = 0;
+          articles.forEach((av) => {
+            if (av.shadowRoot) {
+              const bvs = av.shadowRoot.querySelectorAll("block-view");
+              blockCount += bvs.length;
+              av.shadowRoot.querySelectorAll("img").forEach((img) => {
+                if (!img.complete) pendingImages++;
+              });
+            }
+          });
+
+          const contentChanged = !previousFingerprint || currentSnippet !== previousFingerprint;
+          if (textLen > 20 && blockCount > 0 && pendingImages === 0 && contentChanged) {
+            const sig = `${textLen}:${blockCount}:${currentSnippet.slice(0, 40)}`;
+            if (sig === lastDomSignature) {
+              stableMs += step;
+              // Require DOM to stay completely stable for 900ms before acting!
+              if (stableMs >= 900) {
+                return true;
+              }
+            } else {
+              lastDomSignature = sig;
+              stableMs = 0;
+            }
+          } else {
+            stableMs = 0;
           }
         }
       }

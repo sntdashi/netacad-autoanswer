@@ -1122,6 +1122,50 @@ function clickCurriculumNextButton() {
   return false;
 }
 
+// --- Sync Exhibit / Topology Tab (e.g., clicks "Question 2 Topology" when Question 2 is active) ---
+function syncQuestionExhibitTab(questionSnippet = "") {
+  try {
+    const roots = [document, ...(typeof getShadowRoots === "function" ? getShadowRoots(document) : [])];
+    let qNum = null;
+
+    // 1. Check question text for "Question N Topology" or "Question N"
+    const m1 = (questionSnippet || "").match(/question\s+(\d+)/i);
+    if (m1) qNum = m1[1];
+
+    // 2. Fallback: look for active "Question N" heading or "N of M Questions" indicator
+    if (!qNum) {
+      for (const root of roots) {
+        const txt = (root.innerText || root.textContent || "");
+        const m2 = txt.match(/\b(\d+)\s+of\s+\d+\s+questions\b/i) || txt.match(/\bquestion\s+(\d+)\b/i);
+        if (m2) {
+          qNum = m2[1];
+          break;
+        }
+      }
+    }
+    if (!qNum) return false;
+
+    const targetRe = new RegExp(`question\\s+${qNum}\\s+topology`, "i");
+    for (const root of roots) {
+      const tabs = Array.from(root.querySelectorAll("[role='tab'], button, [class*='tab']"));
+      for (const tab of tabs) {
+        if (tab.offsetParent === null || tab.disabled) continue;
+        const txt = (tab.innerText || tab.textContent || "").trim();
+        if (targetRe.test(txt)) {
+          const isSelected = tab.getAttribute("aria-selected") === "true" || tab.classList.contains("active") || tab.classList.contains("selected");
+          if (!isSelected) {
+            console.log(`NetAcad Quiz: Switching exhibit tab to "${txt}"`);
+            dispatchFullClickSequence(tab);
+            return true;
+          }
+          return false;
+        }
+      }
+    }
+  } catch (_) {}
+  return false;
+}
+
 // --- Click Quiz "Start" / "Take Quiz" / "Begin" button if the quiz starts on an intro screen ---
 function clickQuizStartButtonIfPresent() {
   const roots = [document, ...(typeof getShadowRoots === "function" ? getShadowRoots(document) : [])];
@@ -2202,6 +2246,7 @@ const exportsList = {
   expandIncompleteTocSections,
   clickCurriculumNextButton,
   clickQuizStartButtonIfPresent,
+  syncQuestionExhibitTab,
   navigateToFirstIncompleteLevel3Item,
   navigateToNextSubModule,
   autoSelectOptionsInDom,
