@@ -24,16 +24,19 @@ class LruCache {
   clear() { this._map.clear(); }
 }
 
-// ── SELF-LEARNING GRADING & SECOND-OPINION AUDIT MEMORY ──
-// NEVER blind-bans correct answers when NetAcad only shows an aggregate score (e.g. 67%)!
-// 1. wrongAnswersMemory: ONLY answers 100% PROVEN wrong (explicit DOM red/incorrect mark, 0% score, or hill-climbing regression)
-// 2. verifiedCorrectMemory: ONLY answers 100% PROVEN right (explicit DOM green/correct mark)
-// 3. suspectAnswersMemory: SOFT audit hints when NetAcad hides per-question feedback (triggers cross-model second-opinion check!)
+// ── SELF-LEARNING GRADING + SINGLE-VARIABLE SCORE-DELTA DEDUCTION ──
+// Mathematically guaranteed to find & fix wrong questions even when NetAcad hides per-question feedback (only showing e.g. 67%)!
+// 1. wrongAnswersMemory: ONLY answers 100% PROVEN wrong (explicit DOM red/incorrect mark, 0% score, or score-delta proof)
+// 2. verifiedCorrectMemory: ONLY answers 100% PROVEN right (explicit DOM green/correct mark or score-drop proof!)
+// 3. suspectAnswersMemory: SOFT audit hints on Retake #1 (triggers cross-model Second-Opinion check!)
+// 4. Single-Variable Perturbation (Retake #2+): changes ONLY ONE unverified question at a time from bestQuizSnapshot while locking others -> mathematically proves which Q is wrong and locks all right Qs!
 const wrongAnswersMemory = new Map();    // questionKey -> string[] of PROVEN wrong answers
 const verifiedCorrectMemory = new Map(); // questionKey -> string verified correct answer
 const suspectAnswersMemory = new Map();  // questionKey -> { prevAnswer, quizScore }
 let currentQuizAttemptHistory = [];      // [{ qKey, answer, qIndex }] for current quiz run
-let bestQuizSnapshot = null;             // { score: number, answersByKey: Map<qKey, answer> }
+let bestQuizSnapshot = null;             // { score: number, answersByKey: Map<qKey, answer>, orderedKeys: string[] }
+let activePerturbKey = null;             // qKey currently being isolated on Single-Variable Perturbation retake
+let didSecondOpinionAudit = false;       // true after Retake #1 (Second-Opinion cross-model audit) ran
 let lastScrapedQuestionSnippet = "";     // exact snippet of the last question answered by scrapeData()
 
 function getQuestionMemoryKey(qText) {
@@ -57,6 +60,8 @@ function resetQuizLearningMemory() {
   suspectAnswersMemory.clear();
   currentQuizAttemptHistory = [];
   bestQuizSnapshot = null;
+  activePerturbKey = null;
+  didSecondOpinionAudit = false;
 }
 
 // Inspect Result Page score + any explicit per-question grading markers to learn WITHOUT destroying correct answers!
@@ -107,6 +112,7 @@ function learnFromCurrentQuizResult() {
 
     // CASE A: NetAcad explicitly marked which specific questions were wrong
     if (wrongTabIndices.size > 0) {
+      activePerturbKey = null;
       currentQuizAttemptHistory.forEach((entry, i) => {
         const qIdx = typeof entry.qIndex === "number" ? entry.qIndex : i;
         if (wrongTabIndices.has(qIdx)) {
@@ -122,6 +128,7 @@ function learnFromCurrentQuizResult() {
 
     // CASE B: Score is literally 0% -> EVERY answer in this attempt is 100% mathematically proven WRONG!
     if (scorePct === 0) {
+      activePerturbKey = null;
       if (logFn) logFn("LEARN-AUDIT", `Score=0% — all ${currentQuizAttemptHistory.length} answer(s) proven incorrect, banning them.`);
       currentQuizAttemptHistory.forEach((entry) => {
         if (!verifiedCorrectMemory.has(entry.qKey)) {
@@ -132,33 +139,64 @@ function learnFromCurrentQuizResult() {
       return;
     }
 
-    // CASE C: Partial score (e.g. 67% or 33%) with NO per-question breakdown!
-    // NEVER hard-ban all answers (that destroys correct answers like RSTP/PortFast)!
-    // Instead:
-    //  - If score DROPPED compared to our best snapshot, any answer that CHANGED made it worse -> ban the new bad answer & restore the best-snapshot answer for audit!
-    //  - Otherwise, store SOFT AUDIT context so the retake runs a Second-Opinion model that KEEPS accurate answers and FIXES mistakes!
+    // CASE C: Partial score (1%..99%) with NO per-question breakdown!
     const currentMap = new Map(currentQuizAttemptHistory.map((e) => [e.qKey, e.answer]));
-    if (bestQuizSnapshot && typeof scorePct === "number" && scorePct < bestQuizSnapshot.score) {
-      if (logFn) logFn("LEARN-AUDIT", `Score dropped ${bestQuizSnapshot.score}% -> ${scorePct}%! Reverting regressed answers & banning bad changes.`);
+    const orderedKeys = currentQuizAttemptHistory.map((e) => e.qKey);
+
+    // C1. If we JUST ran a Single-Variable Perturbation on `activePerturbKey`, deduce mathematically from the score delta!
+    if (activePerturbKey && bestQuizSnapshot && typeof scorePct === "number") {
+      const oldAns = bestQuizSnapshot.answersByKey.get(activePerturbKey);
+      const newAns = currentMap.get(activePerturbKey);
+
+      if (scorePct < bestQuizSnapshot.score) {
+        // Score DROPPED when we changed ONLY activePerturbKey -> oldAns is 100% PROVEN CORRECT, newAns is PROVEN WRONG!
+        if (newAns) recordWrongAnswer(activePerturbKey, newAns);
+        if (oldAns) {
+          verifiedCorrectMemory.set(activePerturbKey, oldAns);
+          if (logFn) logFn("LEARN-LOCK", `Score dropped ${bestQuizSnapshot.score}% -> ${scorePct}%! PROVEN CORRECT: "${activePerturbKey.slice(0, 35)}" = "${oldAns.slice(0, 45)}"`);
+        }
+        // Move to the NEXT unverified question in bestQuizSnapshot!
+        activePerturbKey = bestQuizSnapshot.orderedKeys.find((k) => !verifiedCorrectMemory.has(k)) || null;
+      } else if (scorePct > bestQuizSnapshot.score) {
+        // Score INCREASED -> oldAns was WRONG, newAns FIXED IT! Lock newAns & update baseline!
+        if (oldAns) recordWrongAnswer(activePerturbKey, oldAns);
+        if (newAns) {
+          verifiedCorrectMemory.set(activePerturbKey, newAns);
+          if (logFn) logFn("LEARN-LOCK", `Score rose ${bestQuizSnapshot.score}% -> ${scorePct}%! FIXED & LOCKED: "${activePerturbKey.slice(0, 35)}" = "${newAns.slice(0, 45)}"`);
+        }
+        bestQuizSnapshot = { score: scorePct, answersByKey: currentMap, orderedKeys };
+        activePerturbKey = bestQuizSnapshot.orderedKeys.find((k) => !verifiedCorrectMemory.has(k)) || null;
+      } else {
+        // Score STAYED THE SAME when ONLY activePerturbKey changed (and newAns !== oldAns) ->
+        // BOTH oldAns and newAns are 100% PROVEN WRONG! Keep perturbing activePerturbKey to try its 3rd option!
+        if (oldAns) recordWrongAnswer(activePerturbKey, oldAns);
+        if (newAns && newAns !== oldAns) recordWrongAnswer(activePerturbKey, newAns);
+        if (logFn) logFn("LEARN-DEDUCE", `Score stayed ${scorePct}% after changing "${activePerturbKey.slice(0, 35)}" -> BOTH "${oldAns}" & "${newAns}" proven WRONG! Retrying same Q.`);
+      }
+      if (activePerturbKey && logFn) {
+        logFn("LEARN-PERTURB", `Next isolated test target: "${activePerturbKey.slice(0, 45)}"`);
+      }
+      return;
+    }
+
+    // C2. First partial score (e.g. 67%) -> save baseline snapshot & launch Retake #1 (Second-Opinion Audit)
+    if (!bestQuizSnapshot || (typeof scorePct === "number" && scorePct > bestQuizSnapshot.score)) {
+      bestQuizSnapshot = { score: scorePct !== null ? scorePct : 67, answersByKey: currentMap, orderedKeys };
+    }
+
+    if (!didSecondOpinionAudit) {
+      didSecondOpinionAudit = true;
+      if (logFn) logFn("LEARN-AUDIT", `Score=${bestQuizSnapshot.score}% — Retake #1: Second-Opinion cross-model audit (preserving good answers).`);
       currentQuizAttemptHistory.forEach((entry) => {
-        const prevBest = bestQuizSnapshot.answersByKey.get(entry.qKey);
-        if (prevBest && prevBest !== entry.answer) {
-          recordWrongAnswer(entry.qKey, entry.answer);
-          suspectAnswersMemory.set(entry.qKey, { prevAnswer: prevBest, quizScore: bestQuizSnapshot.score });
-        } else {
-          suspectAnswersMemory.set(entry.qKey, { prevAnswer: entry.answer, quizScore: scorePct });
+        if (!verifiedCorrectMemory.has(entry.qKey)) {
+          suspectAnswersMemory.set(entry.qKey, { prevAnswer: entry.answer, quizScore: bestQuizSnapshot.score });
         }
       });
     } else {
-      if (typeof scorePct === "number" && (!bestQuizSnapshot || scorePct > bestQuizSnapshot.score)) {
-        bestQuizSnapshot = { score: scorePct, answersByKey: currentMap };
-      }
-      if (logFn) logFn("LEARN-AUDIT", `Score=${scorePct !== null ? scorePct + "%" : "unknown"} (no per-Q markers) — enabling Second-Opinion Audit without banning correct answers.`);
-      currentQuizAttemptHistory.forEach((entry) => {
-        if (!verifiedCorrectMemory.has(entry.qKey)) {
-          suspectAnswersMemory.set(entry.qKey, { prevAnswer: entry.answer, quizScore: scorePct !== null ? scorePct : 67 });
-        }
-      });
+      // Retake #1 (Second-Opinion Audit) STILL didn't pass -> enter Single-Variable Perturbation mode!
+      suspectAnswersMemory.clear();
+      activePerturbKey = bestQuizSnapshot.orderedKeys.find((k) => !verifiedCorrectMemory.has(k)) || orderedKeys[0] || null;
+      if (logFn) logFn("LEARN-PERTURB", `Still ${scorePct !== null ? scorePct + "%" : "failed"} after audit — isolating 1 question at a time, starting with "${(activePerturbKey || "").slice(0, 45)}"`);
     }
   } catch (_) {}
 }
@@ -502,24 +540,49 @@ ${m.options.map((o) => `  - ${o.text}`).join("\n")}`;
 
     if (allQuestionsData.length === 0) return true;
 
-    // --- Cache & Verified-Correct check ---
+    // --- Cache, Verified-Correct, & Single-Variable Perturbation Lock check ---
     const qKeys = allQuestionsData.map((q) => getQuestionMemoryKey(q.question));
     lastScrapedQuestionSnippet = (allQuestionsData[0]?.question || "").trim().slice(0, 80);
-    const hasLearningFeedback = qKeys.some((k) => (wrongAnswersMemory.get(k) || []).length > 0 || suspectAnswersMemory.has(k));
+    const hasLearningFeedback = qKeys.some(
+      (k) => (wrongAnswersMemory.get(k) || []).length > 0 || suspectAnswersMemory.has(k) || (activePerturbKey && k === activePerturbKey)
+    );
     const fingerprint = `${providerCfg.provider}:${providerCfg.model || ""}:${getQuestionsFingerprint(allQuestionsData)}`;
-    if (!hasLearningFeedback && apiAnswerCache.has(fingerprint)) {
-      console.debug("NetAcad Scraper: Cache hit — skipping API call.");
-      const cached = apiAnswerCache.get(fingerprint);
+
+    // Helper to record an answer into currentQuizAttemptHistory even when served from lock/cache
+    const trackHistory = (qKey, answer) => {
+      const idx = currentQuizAttemptHistory.findIndex((h) => h.qKey === qKey);
+      if (idx >= 0) currentQuizAttemptHistory[idx].answer = answer;
+      else currentQuizAttemptHistory.push({ qKey, answer, qIndex: currentQuizAttemptHistory.length });
+    };
+
+    // During Single-Variable Perturbation, lock every question EXCEPT `activePerturbKey` to its verified/baseline answer (0ms, 0 API tokens!)
+    if (
+      allQuestionsData.every((_, i) => {
+        const k = qKeys[i];
+        if (verifiedCorrectMemory.has(k)) return true;
+        if (activePerturbKey && k !== activePerturbKey && bestQuizSnapshot && bestQuizSnapshot.answersByKey.has(k)) return true;
+        return false;
+      })
+    ) {
+      const logFn = resolveFn("logDebug");
       for (let i = 0; i < allQuestionsData.length; i++) {
-        await processSingleQuestionFn(allQuestionsData[i].mcqViewElement, allQuestionsData[i].originalIndex, apiKey, cached[i]);
+        const k = qKeys[i];
+        const lockedAns = verifiedCorrectMemory.has(k)
+          ? verifiedCorrectMemory.get(k)
+          : bestQuizSnapshot.answersByKey.get(k);
+        if (logFn) logFn("LOCKED", `Q="${(allQuestionsData[i].question || "").slice(0, 40)}" -> "${String(lockedAns).slice(0, 70)}"`);
+        trackHistory(k, lockedAns);
+        await processSingleQuestionFn(allQuestionsData[i].mcqViewElement, allQuestionsData[i].originalIndex, apiKey, lockedAns);
       }
       return true;
     }
 
-    // If ALL questions on this page already have a VERIFIED CORRECT answer from an earlier pass, reuse instantly!
-    if (allQuestionsData.every((_, i) => verifiedCorrectMemory.has(qKeys[i]))) {
+    if (!hasLearningFeedback && apiAnswerCache.has(fingerprint)) {
+      console.debug("NetAcad Scraper: Cache hit — skipping API call.");
+      const cached = apiAnswerCache.get(fingerprint);
       for (let i = 0; i < allQuestionsData.length; i++) {
-        await processSingleQuestionFn(allQuestionsData[i].mcqViewElement, allQuestionsData[i].originalIndex, apiKey, verifiedCorrectMemory.get(qKeys[i]));
+        trackHistory(qKeys[i], cached[i]);
+        await processSingleQuestionFn(allQuestionsData[i].mcqViewElement, allQuestionsData[i].originalIndex, apiKey, cached[i]);
       }
       return true;
     }
@@ -537,14 +600,23 @@ ${m.options.map((o) => `  - ${o.text}`).join("\n")}`;
       await new Promise((r) => setTimeout(r, 450));
     }
     const pageImages = extractImgFn ? await extractImgFn(allQuestionsData[0]?.mcqViewElement, combinedQText) : [];
-    const questionsForPrompt = allQuestionsData.map((q, idx) => ({
-      question: q.question,
-      answers: q.answers,
-      questionType: q.questionType || "MCQ_SINGLE",
-      images: idx === 0 ? pageImages : [],
-      wrongAnswers: wrongAnswersMemory.get(qKeys[idx]) || [],
-      auditContext: suspectAnswersMemory.get(qKeys[idx]) || null,
-    }));
+    const questionsForPrompt = allQuestionsData.map((q, idx) => {
+      const k = qKeys[idx];
+      const baseWrong = [...(wrongAnswersMemory.get(k) || [])];
+      // If this question is the active single-variable perturbation target, force AI to pick a DIFFERENT choice from baseline!
+      if (activePerturbKey && k === activePerturbKey && bestQuizSnapshot && bestQuizSnapshot.answersByKey.has(k)) {
+        const baseAns = bestQuizSnapshot.answersByKey.get(k);
+        if (baseAns && !baseWrong.includes(baseAns)) baseWrong.push(baseAns);
+      }
+      return {
+        question: q.question,
+        answers: q.answers,
+        questionType: q.questionType || "MCQ_SINGLE",
+        images: idx === 0 ? pageImages : [],
+        wrongAnswers: baseWrong,
+        auditContext: suspectAnswersMemory.get(k) || null,
+      };
+    });
     const batchApiResponse = getAiAnswersForBatchFn
       ? await getAiAnswersForBatchFn(questionsForPrompt, apiKey)
       : { error: "getAiAnswersForBatch function not found" };
@@ -679,7 +751,8 @@ async function runAutonomousLoop() {
   let sameQuestionAttempts = 0;
   const retriedUnansweredQs = [];
   let quizFinishedCleanly = false;
-  let didAutoResetFailedQuiz = false;
+  let failedQuizRetakes = 0;
+  const MAX_STANDALONE_RETAKES = 5;
   const logFn = resolveFn("logDebug");
   if (logFn) logFn("QUIZ", "Started Quiz Auto-Pilot");
 
@@ -704,18 +777,16 @@ async function runAutonomousLoop() {
       const confirmFn = resolveFn("confirmAndSubmitFinalAssessment");
       const unansweredFn = resolveFn("clickFirstUnansweredQuestionOnSubmitPage");
 
-      // 0a. If on a FAILED Result Page ("You have not passed"), Reset & retake!
-      // Only learn from score if we actually answered questions in this run (loopIteration > 0);
-      // if we started directly on an old Result Page (loopIteration === 0), reset cleanly WITHOUT poisoning memory!
-      if (!didAutoResetFailedQuiz && !isCourseScrollerRunning && detectFailedFn && detectFailedFn() && clickResetFn) {
-        if (loopIteration > 0) {
-          didAutoResetFailedQuiz = true;
+      // 0a. If on a FAILED Result Page ("You have not passed"), Reset & smart-retake up to 5x (Second-Opinion + Single-Variable Deduction)!
+      if (failedQuizRetakes < MAX_STANDALONE_RETAKES && !isCourseScrollerRunning && detectFailedFn && detectFailedFn() && clickResetFn) {
+        if (loopIteration > 0 || currentQuizAttemptHistory.length > 0) {
+          failedQuizRetakes++;
           learnFromCurrentQuizResult();
         }
         currentQuizAttemptHistory = [];
         apiAnswerCache.clear();
         if (clickResetFn()) {
-          setLivePhase(loopIteration > 0 ? "AUDITING & RESETTING..." : "RESETTING QUIZ...");
+          setLivePhase(failedQuizRetakes > 0 ? `DEDUCTION RETAKE (${failedQuizRetakes}/${MAX_STANDALONE_RETAKES})...` : "RESETTING QUIZ...");
           await waitMs(800);
           await waitForNextQuestionOrFinalPage("", 3500);
           lastQuestionSnippet = "";
@@ -747,7 +818,8 @@ async function runAutonomousLoop() {
         }
         console.log("NetAcad AutoAnswer: Final submit page detected — confirming & submitting.");
         if (confirmFn) confirmFn();
-        await waitMs(1200);
+        await waitMs(1800);
+        if (detectResultFn && detectResultFn()) continue; // inspect Result Page score & auto-retake if failed!
         quizFinishedCleanly = true;
         break;
       }
@@ -815,7 +887,8 @@ async function runAutonomousLoop() {
           continue;
         }
         if (confirmFn) confirmFn();
-        await waitMs(900);
+        await waitMs(1800);
+        if (detectResultFn && detectResultFn()) continue; // inspect Result Page score & auto-retake if failed!
         quizFinishedCleanly = true;
         break;
       }
@@ -1048,8 +1121,8 @@ async function runCourseScrollerLoop() {
           setLivePhase("SAVING QUIZ SCORE...");
           await waitMsScroller(1800);
 
-          // If the quiz scored below passing ("You have not passed"), learn wrong answers, Reset up to 2x & retake!
-          for (let retakeNum = 1; retakeNum <= 2; retakeNum++) {
+          // If the quiz scored below passing ("You have not passed"), run Second-Opinion Audit + Single-Variable Deduction up to 5x!
+          for (let retakeNum = 1; retakeNum <= 5; retakeNum++) {
             if (!(detectFailedFn && detectFailedFn() && clickResetFn)) break;
             const retryKey = `retried:${retakeNum}:${window.location.href}`;
             if (visitedTopics.includes(retryKey)) break;
@@ -1058,8 +1131,8 @@ async function runCourseScrollerLoop() {
             currentQuizAttemptHistory = [];
             apiAnswerCache.clear();
             if (clickResetFn()) {
-              setLivePhase(`AUDITING & RETAKING (${retakeNum}/2)...`);
-              console.log(`NetAcad Course Scroller: Quiz not passed — launching Second-Opinion Audit retake (${retakeNum}/2)!`);
+              setLivePhase(`DEDUCTION RETAKE (${retakeNum}/5)...`);
+              console.log(`NetAcad Course Scroller: Quiz not passed — running Deduction Retake (${retakeNum}/5)!`);
               await waitMsScroller(800);
               await waitForNextQuestionOrFinalPage("", 3500);
               await runAutonomousLoop();

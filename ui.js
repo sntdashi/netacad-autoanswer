@@ -564,7 +564,10 @@ function processAnswerElements(answerElements, index) {
   const answerTexts = [];
   const seen = new Set();
   answerElements.forEach((answer) => {
-    const ansText = answer.innerText.trim();
+    const ansText = (answer.innerText || "")
+      .replace(/\s*\b\d+\s+of\s+\d+\s*$/i, "")
+      .replace(/\s+/g, " ")
+      .trim();
     if (ansText && !seen.has(ansText)) {
       seen.add(ansText);
       answerTexts.push(ansText);
@@ -1570,6 +1573,8 @@ async function navigateToNextSubModule(visitedTitles = []) {
 function cleanOptionTextForMatch(text) {
   if (!text || typeof text !== "string") return "";
   let clean = text.trim();
+  // Strip NetAcad screen-reader position suffixes like "1 of 5", "2 of 4"
+  clean = clean.replace(/\s*\b\d+\s+of\s+\d+\s*$/i, "").replace(/\s+/g, " ").trim();
   // Strip AI panel prefixes & echoed prompt metadata (e.g. "DOM-DETECTED TYPE: MCQ_SINGLE; SELECT EXACTLY 1 OPTION: 4. Port ID")
   clean = clean.replace(/^(?:ai\s*suggestions?:?|suggested\s*answers?:?|answers?:?)\s*/i, "").trim();
   clean = clean.replace(/^(?:dom-detected\s*type[^:;]*[:;]\s*)*(?:select\s+exactly\s+\d+\s+options?[^:;]*[:;]\s*)*/i, "").trim();
@@ -1625,16 +1630,16 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
     const targetAnswers = rawAnswers.map((a) => cleanOptionTextForMatch(a));
 
     const baseView = sr ? sr.querySelector('base-view[type="component"]') : null;
-    // Scope the search to this question's own DOM: its shadow root, the nested
-    // base-view root, shadow roots inside the element, and the block-level root
-    // that hosts the element. Searching the whole document here filled unrelated
-    // page inputs and cleared other questions' selections on multi-question pages.
-    const searchRoots = [
-      sr,
-      baseView && baseView.shadowRoot ? baseView.shadowRoot : null,
-      mcqViewElement && mcqViewElement.getRootNode ? mcqViewElement.getRootNode() : null,
-      ...(typeof getShadowRoots === "function" && mcqViewElement ? getShadowRoots(mcqViewElement) : []),
-    ].filter((r) => r && r instanceof Node);
+    // STRICTLY scope search to this question's own shadow DOM (NEVER mcqViewElement.getRootNode(), which leaks parent/sibling questions!)
+    const searchRoots = Array.from(
+      new Set(
+        [
+          sr,
+          baseView && baseView.shadowRoot ? baseView.shadowRoot : null,
+          ...(typeof getShadowRoots === "function" && mcqViewElement ? getShadowRoots(mcqViewElement) : []),
+        ].filter((r) => r && r instanceof Node)
+      )
+    );
 
     // Tier 1: Check for Text Input Fields (Fill-in-the-blank)
     for (const root of searchRoots) {
@@ -1656,51 +1661,48 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
       }
     }
 
-    // Tier 2: Gather Option Choice Nodes (prioritize interactive controls, deduplicating inner <input> inside mat-radio-button/mat-checkbox!)
+    // Tier 2: Gather EXACTLY ONE node per option choice (NEVER mix wrapper [role=checkbox] + inner <input> duplicates!)
     let optionNodes = [];
-    searchRoots.forEach((root) => {
+    for (const root of searchRoots) {
       const matControls = Array.from(root.querySelectorAll("mat-radio-button, mat-checkbox, mat-button-toggle, mat-option"));
       if (matControls.length > 0) {
         optionNodes.push(...matControls);
-      } else {
-        const nativeInputs = Array.from(
-          root.querySelectorAll("input[type='radio'], input[type='checkbox'], [role='radio'], [role='checkbox']")
-        );
-        if (nativeInputs.length > 0) {
-          optionNodes.push(...nativeInputs);
-        }
+        continue;
       }
-    });
-
-    // Fallback to generic option containers ONLY if no interactive input elements were found
-    if (optionNodes.length === 0) {
-      searchRoots.forEach((root) => {
-        const nodes = Array.from(
-          root.querySelectorAll(
-            ".component__option, .mcq__item, .mcq__option, label[for], .component__option-label"
-          )
-        );
-        optionNodes.push(...nodes);
-      });
+      // NetAcad Adapt MCQ uses .mcq__item containers holding exactly one <input> + one <label>
+      const mcqItems = Array.from(root.querySelectorAll(".mcq__item, .component__option, .mcq__option"));
+      if (mcqItems.length > 0) {
+        optionNodes.push(...mcqItems);
+        continue;
+      }
+      const nativeInputs = Array.from(root.querySelectorAll("input[type='radio'], input[type='checkbox']"));
+      if (nativeInputs.length > 0) {
+        optionNodes.push(...nativeInputs);
+        continue;
+      }
+      const ariaControls = Array.from(root.querySelectorAll("[role='radio'], [role='checkbox']"));
+      if (ariaControls.length > 0) {
+        optionNodes.push(...ariaControls);
+      }
     }
 
-    const uniqueNodes = Array.from(new Set(optionNodes));
+    // Deduplicate: keep only unique nodes (and never keep both a parent and a child inside optionNodes)
+    const uniqueNodes = Array.from(new Set(optionNodes)).filter(
+      (n, _, arr) => !arr.some((other) => other !== n && other.contains && other.contains(n))
+    );
 
     // Build candidate list with labels and inputs
     const parsedCandidates = uniqueNodes.map((node, index) => {
-      // Look for specific label elements inside node (excluding generic 'span' which matches empty icon elements first)
       let labelEl = node.querySelector(
         ".mcq__item-label, .mat-radio-label-content, .mat-radio-label, .mat-checkbox-label, .mdc-label, .component__option-label, [class*='label-content'], [class*='option-label'], [class*='item-label'], label"
       );
       let rawText = labelEl ? (labelEl.innerText || labelEl.textContent || "").trim() : "";
 
-      // If specific label element returned nothing, check node's direct innerText (the single option's text)
       if (!rawText) {
         rawText = (node.innerText || node.textContent || "").trim();
         if (rawText) labelEl = node;
       }
 
-      // ONLY if node's own innerText is completely empty, search closest container
       if (!rawText) {
         const container =
           (typeof node.closest === "function"
@@ -1710,12 +1712,15 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
         if (!labelEl) labelEl = container;
       }
 
+      rawText = rawText.replace(/\s*\b\d+\s+of\s+\d+\s*$/i, "").replace(/\s+/g, " ").trim();
       const cleanText = cleanOptionTextForMatch(rawText);
       const alphaText = stripNonAlphanumeric(cleanText);
       const inputEl =
         node.tagName === "INPUT" || node.tagName.includes("MAT-")
           ? node
-          : node.querySelector("input[type='checkbox'], input[type='radio']") || node;
+          : node.querySelector("input[type='checkbox'], input[type='radio']") ||
+            (node.parentElement ? node.parentElement.querySelector("input[type='checkbox'], input[type='radio']") : null) ||
+            node;
 
       return { index, node, labelEl, rawText, cleanText, alphaText, inputEl };
     });
@@ -1723,7 +1728,8 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
     // Determine if this is a multi-select (checkbox) question
     const isMultiSelect = parsedCandidates.some((c) => {
       const tag = (c.inputEl && c.inputEl.tagName || "").toLowerCase();
-      return tag === "mat-checkbox" || (c.inputEl && c.inputEl.type === "checkbox");
+      const role = (c.node && c.node.getAttribute ? (c.node.getAttribute("role") || "") : "").toLowerCase();
+      return tag === "mat-checkbox" || (c.inputEl && c.inputEl.type === "checkbox") || role === "checkbox";
     });
 
     // If multi-select AI output used commas instead of ' /// ' (e.g. "Disabled, 2. Blocking, 3. Listening"),
@@ -1912,7 +1918,7 @@ async function autoSelectOptionsInDom(mcqViewElement, answerText) {
     const verifiedCheckedCount = parsedCandidates.filter(isOptionChecked).length;
     const logFn = typeof window !== "undefined" && typeof window.logDebug === "function" ? window.logDebug : null;
     if (logFn) {
-      logFn("SELECT", `${isMultiSelect ? "MULTI" : "SINGLE"} matched=${matchedCount}/${effectiveTargetAnswers.length} checked=${verifiedCheckedCount} picked=[${selectedLabels.join(" | ")}]`);
+      logFn("SELECT", `${isMultiSelect ? "MULTI" : "SINGLE"} total=${parsedCandidates.length} matched=${matchedCount}/${effectiveTargetAnswers.length} checked=${verifiedCheckedCount} picked=[${selectedLabels.join(" | ")}]`);
     }
     return matchedCount;
   } catch (err) {
