@@ -307,7 +307,8 @@ ${m.options.map((o) => `  - ${o.text}`).join("\n")}`;
     }
 
     const extractImgFn = resolveFn("extractQuestionImagesAsBase64");
-    const pageImages = extractImgFn ? await extractImgFn(allQuestionsData[0]?.mcqViewElement) : [];
+    const combinedQText = allQuestionsData.map((q) => q.question || "").join(" ");
+    const pageImages = extractImgFn ? await extractImgFn(allQuestionsData[0]?.mcqViewElement, combinedQText) : [];
     const questionsForPrompt = allQuestionsData.map((q, idx) => ({
       question: q.question,
       answers: q.answers,

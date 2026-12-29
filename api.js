@@ -115,12 +115,14 @@ function inferCourseSubject() {
   return "Cisco networking";
 }
 
-function buildSinglePrompt(question, answers, questionType = null) {
+function buildSinglePrompt(question, answers, questionType = null, hasImages = false) {
   const isMatching = question.toLowerCase().includes("matching question") || question.toLowerCase().includes("order");
   const inferredType = isMatching ? "OBJECT_MATCHING" : (questionType || "MCQ_SINGLE");
   const subject = inferCourseSubject();
-  return `You are an expert in ${subject}. Analyze the question type and determine the correct answer.
-
+  const visionNote = hasImages
+    ? `\nVISUAL EXHIBIT ATTACHED: Carefully inspect the attached screenshot/topology diagram(s) — read all device names (PC1, PC2, switches, routers), VLAN labels, trunk/access ports, IP addresses, MAC tables, and connections BEFORE choosing an answer.\n`
+    : "";
+  return `You are a CCNA/Cisco Networking Academy expert in ${subject}. Think carefully step-by-step before selecting the exact correct answer.${visionNote}
 Question:
 ${question}
 
@@ -128,30 +130,26 @@ Options / Available items:
 ${answers.map((a, i) => `${i + 1}. ${a}`).join("\n")}
 
 INSTRUCTIONS:
-1. The DOM-detected question input type is: "${inferredType}". Use this as a strong hint.
-   Confirm or adjust based on question wording. Valid types:
-   - "MCQ_SINGLE" (radio buttons — exactly one correct answer)
-   - "MCQ_MULTIPLE" (checkboxes — one or more correct answers; select ALL that apply)
-   - "OBJECT_MATCHING" (matching/connecting category circles A, B, C... to option items)
-   - "FILL_IN_BLANK" (text input question)
-
-2. Determine the correct answer(s) into "answer":
+1. First write a concise step-by-step analysis in "reasoning" (check VLANs, broadcast domains, subnet math, exhibit topology, or code output carefully).
+2. Confirm the question type in "type":
+   - DOM-detected hint: "${inferredType}"
+   - Valid types: "MCQ_SINGLE", "MCQ_MULTIPLE", "OBJECT_MATCHING", "FILL_IN_BLANK"
+3. Put the exact final answer in "answer":
    - For MCQ_SINGLE: exact option text of the single correct answer.
    - For MCQ_MULTIPLE: ALL correct option texts, each separated by ' /// '.
    - For OBJECT_MATCHING: 'A: <exact text> /// B: <exact text> /// C: <exact text>'. Use exact text from options list.
    - For FILL_IN_BLANK: the answer text to type.
-   - For questions involving numbers, IP addresses, subnet masks, or technical notation: return the EXACT string as shown in the option list, including all digits, dots, slashes, and units. Do NOT paraphrase or round.
-   - For code snippet / math questions: carefully check return types (list vs tuple) and operators (e.g. x**x exponentiation vs x*x multiplication).
+   - For numbers, IP addresses, subnet masks, device names (e.g. PC4), or CLI commands: return the EXACT string as shown in the option list.
 
-3. Output your answer in structured JSON format with keys "type" and "answer":
+Output ONLY valid JSON in this exact format:
 {
+  "reasoning": "brief step-by-step technical reasoning",
   "type": "${inferredType}",
   "answer": "exact answer string"
-}
-Return ONLY valid JSON.`;
+}`;
 }
 
-function buildBatchPrompt(questionsWithAnswers) {
+function buildBatchPrompt(questionsWithAnswers, hasImages = false) {
   const formattedQuestions = questionsWithAnswers
     .map((q, idx) => {
       const isMatching = q.question.toLowerCase().includes("matching question") || q.question.toLowerCase().includes("order");
@@ -164,25 +162,23 @@ ${q.answers.map((a, i) => `${i + 1}. ${a}`).join("\n")}`;
     .join("\n\n");
 
   const subject = inferCourseSubject();
-  return `You are an expert in ${subject} answering quiz questions.
-
-For each question below:
-1. Analyze the question type ("MCQ_SINGLE", "MCQ_MULTIPLE", "OBJECT_MATCHING", or "FILL_IN_BLANK").
-2. Determine the correct answer.
-
+  const visionNote = hasImages
+    ? `\nVISUAL EXHIBIT ATTACHED: Carefully inspect the attached screenshot/topology diagram(s) — read all device names (PC1-PC6, switches, routers), VLAN labels, trunk/access ports, IP addresses, MAC tables, and connections BEFORE answering.\n`
+    : "";
+  return `You are a CCNA/Cisco Networking Academy expert in ${subject} answering quiz questions. Think carefully step-by-step before selecting each answer.${visionNote}
 ${formattedQuestions}
 
 CRITICAL INSTRUCTIONS:
-- The "DOM-DETECTED TYPE" in each question header is a strong hint based on checkbox vs radio DOM analysis. Honor it unless question wording clearly contradicts it.
+- For each question, first write a concise step-by-step technical analysis in "reasoning", then put the exact answer in "answer".
+- Honor "DOM-DETECTED TYPE" unless question wording clearly contradicts it.
 - For MCQ_SINGLE: return one exact option text.
-- For MCQ_MULTIPLE: return ALL correct options separated by ' /// '. Select every answer that applies — do NOT limit to one.
+- For MCQ_MULTIPLE: return ALL correct options separated by ' /// '. Select every answer that applies.
 - For OBJECT_MATCHING: output ALL pairs: 'A: <exact option text> /// B: <exact option text>'.
-- For questions involving numbers, IP addresses, subnet masks, or technical notation: return the EXACT string as shown in the option list, including all digits, dots, slashes, and units. Do NOT paraphrase or round.
-- For code snippet / math questions: carefully check return types (list vs tuple) and operators (e.g. x**x exponentiation vs x*x multiplication).
-- Return ONLY a valid JSON object matching this exact schema (one entry per question, in the exact same order, with ${questionsWithAnswers.length} items total):
+- For numbers, IP addresses, subnet masks, device names, or CLI commands: return the EXACT string as shown in the option list.
+- Return ONLY a valid JSON object matching this exact schema (with ${questionsWithAnswers.length} items in the exact same order):
 {
   "results": [
-    { "type": "MCQ_SINGLE", "answer": "exact option text" }
+    { "reasoning": "brief step-by-step analysis", "type": "MCQ_SINGLE", "answer": "exact option text" }
   ]
 }
 No markdown fences, no commentary outside JSON.`;
@@ -708,7 +704,7 @@ async function getAiAnswer(questionText, answerTexts, overrideApiKey = null, que
       }
     }
 
-    const prompt = buildSinglePrompt(questionText, answerTexts, questionType);
+    const prompt = buildSinglePrompt(questionText, answerTexts, questionType, hasImages);
     const rawResponse = await queryAiProvider(prompt, overrideApiKey, true, 2, images);
 
     try {
@@ -839,7 +835,7 @@ async function getAiAnswersForBatch(questionsWithAnswers, overrideApiKey = null)
       return { answers: answersArray };
     }
 
-    const prompt = buildBatchPrompt(questionsWithAnswers);
+    const prompt = buildBatchPrompt(questionsWithAnswers, hasImages);
     const rawResponseText = await queryAiProvider(prompt, overrideApiKey, true, 2, batchImages);
 
     const parsed = safeParseJsonResponse(rawResponseText);

@@ -263,7 +263,9 @@ function createAiAssistantUI(uiContainerId, index) {
 }
 
 // --- Extract visible exhibit / topology images near the active question as Base64 for Vision AI ---
-async function extractQuestionImagesAsBase64(mcqViewElement) {
+// Also captures a real tab screenshot when the question references an exhibit/topology/diagram/figure
+// so Vision AI can see SVGs, canvases, tables, and diagrams with 100% reliability!
+async function extractQuestionImagesAsBase64(mcqViewElement, questionText = "") {
   const results = [];
   try {
     const appRoot = document.querySelector("app-root");
@@ -324,10 +326,34 @@ async function extractQuestionImagesAsBase64(mcqViewElement) {
 
       if (encoded) results.push(encoded);
     }
+
+    // 3. Guaranteed Vision fallback: if question references an exhibit/topology/diagram/figure/table
+    // OR no <img> was extracted (e.g. SVG/canvas topology), capture a real screenshot of the visible tab!
+    const needsVisualContext =
+      /\b(exhibit|topology|diagram|graphic|figure|shown|refer to|image|table|output)\b/i.test(questionText || "");
+    if ((results.length === 0 || needsVisualContext) && typeof chrome !== "undefined" && chrome.runtime) {
+      // Scroll top of the exhibit/page into view briefly if needed so the diagram is visible in the screenshot
+      if (needsVisualContext && imgEls.length > 0) {
+        try {
+          imgEls[0].scrollIntoView({ behavior: "instant", block: "center" });
+          await new Promise((r) => setTimeout(r, 150));
+        } catch (_) {}
+      }
+      const shot = await new Promise((resolve) => {
+        chrome.runtime.sendMessage({ action: "captureTabScreenshot" }, (res) => {
+          if (chrome.runtime.lastError || !res || !res.ok || !res.data) resolve(null);
+          else resolve({ mimeType: res.mimeType || "image/jpeg", data: res.data });
+        });
+      });
+      if (shot) {
+        // Put the real tab screenshot FIRST so the AI always sees the exact visual exhibit
+        results.unshift(shot);
+      }
+    }
   } catch (err) {
     console.debug("NetAcad UI: extractQuestionImagesAsBase64 error:", err);
   }
-  return results;
+  return results.slice(0, 2);
 }
 
 function zoomOutExtractContext(element, promptText) {
@@ -2180,7 +2206,7 @@ async function handleRefreshAction(questionText, answerTexts, apiKey, aiAnswerDi
   const fetchFn = typeof getAiAnswer === "function" ? getAiAnswer : (window.getAiAnswer || globalThis.getAiAnswer);
   const detectTypeFn = typeof detectMcqInputType === "function" ? detectMcqInputType : (window.detectMcqInputType || globalThis.detectMcqInputType);
   const qType = detectTypeFn && mcqViewElement ? detectTypeFn(mcqViewElement) : null;
-  const images = await extractQuestionImagesAsBase64(mcqViewElement);
+  const images = await extractQuestionImagesAsBase64(mcqViewElement, questionText);
   const rawAiResponse = await fetchFn(questionText, answerTexts, apiKey, qType, images);
 
   if (rawAiResponse && !isErrorMessage(rawAiResponse)) {

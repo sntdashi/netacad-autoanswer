@@ -109,6 +109,24 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 
+  // Capture the active tab's visible viewport as a JPEG screenshot so Vision AI sees exhibits, SVGs, topologies, and tables directly!
+  if (request && request.action === "captureTabScreenshot") {
+    const windowId = sender.tab && typeof sender.tab.windowId === "number" ? sender.tab.windowId : null;
+    chrome.tabs.captureVisibleTab(windowId, { format: "jpeg", quality: 82 }, (dataUrl) => {
+      if (chrome.runtime.lastError || !dataUrl) {
+        sendResponse({ ok: false, error: chrome.runtime.lastError ? chrome.runtime.lastError.message : "Capture failed" });
+        return;
+      }
+      const b64 = dataUrl.split(",")[1];
+      if (!b64) {
+        sendResponse({ ok: false, error: "Empty screenshot data" });
+        return;
+      }
+      sendResponse({ ok: true, mimeType: "image/jpeg", data: b64 });
+    });
+    return true;
+  }
+
   // Proxy binary image fetch as base64 data for multimodal AI (bypasses canvas CORS taint)
   if (request && request.action === "proxyFetchImageBase64") {
     const { url } = request;
