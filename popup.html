@@ -433,8 +433,13 @@
       </div>
 
       <div class="field">
-        <label for="modelSelect">Model</label>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+          <label for="modelSelect" style="margin-bottom:0;">Model</label>
+          <button id="detectModelsBtn" class="link-btn" type="button" style="color:#6ee7b7;font-weight:600;">🔍 Detect Models</button>
+        </div>
+        <input id="modelSearchInput" type="text" placeholder="Search model (e.g. free, flash, llama, 70b)..." autocomplete="off" style="margin-bottom:6px;" />
         <select id="modelSelect"></select>
+        <div id="modelCountHint" style="font-size:10.5px;color:#94a3b8;margin-top:3px;"></div>
       </div>
 
       <div id="customModelGroup" class="field" style="display: none;">

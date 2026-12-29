@@ -3,6 +3,9 @@ document.addEventListener("DOMContentLoaded", () => {
   const apiKeyLabel      = document.getElementById("apiKeyLabel");
   const apiKeyInput      = document.getElementById("apiKey");
   const toggleKeyVis     = document.getElementById("toggleKeyVis");
+  const detectModelsBtn  = document.getElementById("detectModelsBtn");
+  const modelSearchInput = document.getElementById("modelSearchInput");
+  const modelCountHint   = document.getElementById("modelCountHint");
   const modelSelect      = document.getElementById("modelSelect");
   const customModelGroup = document.getElementById("customModelGroup");
   const customModelInput = document.getElementById("customModelInput");
@@ -65,6 +68,7 @@ document.addEventListener("DOMContentLoaded", () => {
   };
 
   let storage = {};
+  let detectedModelsByProvider = {}; // { gemini: [{value, label}, ...], ... }
 
   function updateSummary(provider, model) {
     if (!activeSummary) return;
@@ -73,13 +77,23 @@ document.addEventListener("DOMContentLoaded", () => {
     activeSummary.textContent = shortModel ? `${pLabel} · ${shortModel}` : pLabel;
   }
 
-  function updateProviderUI(provider) {
-    apiKeyLabel.textContent = `${PROVIDER_LABELS[provider] || provider} API Key`;
-    apiKeyInput.placeholder = `Paste ${PROVIDER_LABELS[provider] || provider} API Key...`;
-    apiKeyInput.value = storage[`${provider}ApiKey`] || "";
+  function getActiveModelList(provider) {
+    const detected = detectedModelsByProvider[provider];
+    if (Array.isArray(detected) && detected.length > 0) return detected;
+    return MODEL_PRESETS[provider] || [];
+  }
 
+  function renderModelOptions(provider, filterText = "", preferValue = null) {
+    const allModels = getActiveModelList(provider);
+    const query = (filterText || "").trim().toLowerCase();
+    const filtered = query
+      ? allModels.filter((m) => m.value.toLowerCase().includes(query) || m.label.toLowerCase().includes(query))
+      : allModels;
+
+    const prevSelected = preferValue !== null ? preferValue : (modelSelect.value || storage[`${provider}Model`] || "");
     modelSelect.innerHTML = "";
-    (MODEL_PRESETS[provider] || []).forEach(({ value, label }) => {
+
+    filtered.forEach(({ value, label }) => {
       const opt = document.createElement("option");
       opt.value = value;
       opt.textContent = label;
@@ -91,25 +105,145 @@ document.addEventListener("DOMContentLoaded", () => {
     customOpt.textContent = "Custom model...";
     modelSelect.appendChild(customOpt);
 
-    const saved = storage[`${provider}Model`];
-    if (saved) {
-      const isPreset = (MODEL_PRESETS[provider] || []).some((o) => o.value === saved);
-      if (isPreset) {
-        modelSelect.value = saved;
-        customModelGroup.style.display = "none";
-        customModelInput.value = "";
-      } else {
-        modelSelect.value = "custom";
-        customModelInput.value = saved;
-        customModelGroup.style.display = "block";
-      }
-      updateSummary(provider, saved);
-    } else {
-      const def = (MODEL_PRESETS[provider] || [])[0]?.value || "custom";
-      modelSelect.value = def;
+    if (prevSelected && filtered.some((m) => m.value === prevSelected)) {
+      modelSelect.value = prevSelected;
       customModelGroup.style.display = "none";
-      customModelInput.value = "";
-      updateSummary(provider, def);
+    } else if (filtered.length > 0) {
+      modelSelect.value = filtered[0].value;
+      customModelGroup.style.display = "none";
+    } else {
+      modelSelect.value = "custom";
+      customModelGroup.style.display = "block";
+    }
+
+    if (modelCountHint) {
+      const isLive = Array.isArray(detectedModelsByProvider[provider]) && detectedModelsByProvider[provider].length > 0;
+      modelCountHint.textContent = query
+        ? `Menampilkan ${filtered.length} dari ${allModels.length} model${isLive ? " (live dari API key)" : ""}`
+        : `${allModels.length} model tersedia${isLive ? " (live dari API key)" : " (preset — klik Detect Models untuk scan key)"}`;
+    }
+    updateSummary(provider, modelSelect.value === "custom" ? customModelInput.value : modelSelect.value);
+  }
+
+  async function fetchModelsForProvider(provider, apiKey) {
+    if (!apiKey) {
+      setStatus(`Masukkan ${PROVIDER_LABELS[provider]} API key dulu untuk detect model.`, "#fca5a5");
+      return;
+    }
+
+    let url = "";
+    let headers = { "Content-Type": "application/json" };
+
+    switch (provider) {
+      case "gemini":
+        url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`;
+        break;
+      case "groq":
+        url = "https://api.groq.com/openai/v1/models";
+        headers.Authorization = `Bearer ${apiKey}`;
+        break;
+      case "openai":
+        url = "https://api.openai.com/v1/models";
+        headers.Authorization = `Bearer ${apiKey}`;
+        break;
+      case "anthropic":
+        url = "https://api.anthropic.com/v1/models";
+        headers["x-api-key"] = apiKey;
+        headers["anthropic-version"] = "2023-06-01";
+        headers["anthropic-dangerous-direct-browser-access"] = "true";
+        break;
+      case "openrouter":
+        url = "https://openrouter.ai/api/v1/models";
+        headers.Authorization = `Bearer ${apiKey}`;
+        break;
+      default:
+        return;
+    }
+
+    if (detectModelsBtn) detectModelsBtn.textContent = "⏳ Scanning...";
+    setStatus(`Mendeteksi model ${PROVIDER_LABELS[provider]}...`, "#93c5fd", 0);
+
+    try {
+      const proxyRes = await new Promise((resolve, reject) => {
+        chrome.runtime.sendMessage({ action: "proxyFetch", url, method: "GET", headers }, (res) => {
+          if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+          else resolve(res);
+        });
+      });
+
+      if (!proxyRes || !proxyRes.ok) {
+        throw new Error(`HTTP ${proxyRes ? proxyRes.status : 0}: ${(proxyRes && (proxyRes.error || proxyRes.text) || "API key tidak valid").slice(0, 120)}`);
+      }
+
+      const data = JSON.parse(proxyRes.text || "{}");
+      let models = [];
+
+      if (provider === "gemini") {
+        models = (data.models || [])
+          .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+          .map((m) => {
+            const id = (m.name || "").replace(/^models\//, "");
+            return { value: id, label: m.displayName ? `${id} — ${m.displayName}` : id };
+          })
+          .filter((m) => m.value && !m.value.includes("embedding") && !m.value.includes("aqa"));
+      } else if (provider === "openrouter") {
+        models = (data.data || [])
+          .map((m) => {
+            const isFree = m.id.endsWith(":free") || (m.pricing && Number(m.pricing.prompt) === 0 && Number(m.pricing.completion) === 0);
+            return {
+              value: m.id,
+              label: isFree ? `[FREE] ${m.id}` : m.id,
+              isFree,
+            };
+          })
+          .sort((a, b) => (b.isFree ? 1 : 0) - (a.isFree ? 1 : 0) || a.value.localeCompare(b.value))
+          .map(({ value, label }) => ({ value, label }));
+      } else if (provider === "openai") {
+        models = (data.data || [])
+          .map((m) => m.id)
+          .filter((id) => /^(gpt-|o[134]|chatgpt)/i.test(id) && !/(audio|realtime|transcribe|tts|whisper|image|dall|embedding)/i.test(id))
+          .sort()
+          .map((id) => ({ value: id, label: id }));
+      } else if (provider === "groq") {
+        models = (data.data || [])
+          .map((m) => m.id)
+          .filter((id) => !/(whisper|tts|guard)/i.test(id))
+          .sort()
+          .map((id) => ({ value: id, label: id }));
+      } else if (provider === "anthropic") {
+        models = (data.data || [])
+          .map((m) => ({ value: m.id, label: m.display_name ? `${m.id} — ${m.display_name}` : m.id }));
+      }
+
+      if (models.length === 0) {
+        throw new Error("Tidak ada model chat ditemukan untuk API key ini.");
+      }
+
+      detectedModelsByProvider[provider] = models;
+      chrome.storage.local.set({ [`detectedModels_${provider}`]: models });
+      renderModelOptions(provider, modelSearchInput ? modelSearchInput.value : "", storage[`${provider}Model`] || models[0].value);
+      setStatus(`✓ ${models.length} model ${PROVIDER_LABELS[provider]} terdeteksi!`, "#6ee7b7");
+    } catch (err) {
+      setStatus(`Gagal detect model: ${err.message}`, "#fca5a5", 5000);
+    } finally {
+      if (detectModelsBtn) detectModelsBtn.textContent = "🔍 Detect Models";
+    }
+  }
+
+  function updateProviderUI(provider) {
+    apiKeyLabel.textContent = `${PROVIDER_LABELS[provider] || provider} API Key`;
+    apiKeyInput.placeholder = `Paste ${PROVIDER_LABELS[provider] || provider} API Key...`;
+    apiKeyInput.value = storage[`${provider}ApiKey`] || "";
+    if (modelSearchInput) modelSearchInput.value = "";
+
+    const saved = storage[`${provider}Model`];
+    renderModelOptions(provider, "", saved || null);
+
+    if (saved && !getActiveModelList(provider).some((o) => o.value === saved)) {
+      modelSelect.value = "custom";
+      customModelInput.value = saved;
+      customModelGroup.style.display = "block";
+      updateSummary(provider, saved);
     }
   }
 
@@ -124,22 +258,56 @@ document.addEventListener("DOMContentLoaded", () => {
     "autoSelect", "autoSubmit", "showAnswers", "processOnSwitch",
   ];
 
-  chrome.storage.sync.get(KEYS, (res) => {
-    storage = res || {};
-    const provider = res.aiProvider || "gemini";
-    providerSelect.value = provider;
-    updateProviderUI(provider);
+  chrome.storage.local.get(
+    ["detectedModels_gemini", "detectedModels_groq", "detectedModels_openai", "detectedModels_anthropic", "detectedModels_openrouter"],
+    (localRes) => {
+      if (localRes) {
+        ["gemini", "groq", "openai", "anthropic", "openrouter"].forEach((p) => {
+          if (Array.isArray(localRes[`detectedModels_${p}`])) {
+            detectedModelsByProvider[p] = localRes[`detectedModels_${p}`];
+          }
+        });
+      }
+      chrome.storage.sync.get(KEYS, (res) => {
+        storage = res || {};
+        const provider = res.aiProvider || "gemini";
+        providerSelect.value = provider;
+        updateProviderUI(provider);
 
-    autoSelectToggle.checked      = res.autoSelect !== false;
-    autoSubmitToggle.checked      = res.autoSubmit === true;
-    showAnswersToggle.checked     = res.showAnswers !== false;
-    processOnSwitchToggle.checked = res.processOnSwitch !== false;
+        autoSelectToggle.checked      = res.autoSelect !== false;
+        autoSubmitToggle.checked      = res.autoSubmit === true;
+        showAnswersToggle.checked     = res.showAnswers !== false;
+        processOnSwitchToggle.checked = res.processOnSwitch !== false;
 
-    // Auto-open Settings drawer only if API key isn't set yet
-    if (!storage[`${provider}ApiKey`] && settingsDrawer) {
-      settingsDrawer.open = true;
+        // Auto-open Settings drawer only if API key isn't set yet
+        if (!storage[`${provider}ApiKey`] && settingsDrawer) {
+          settingsDrawer.open = true;
+        }
+      });
     }
+  );
+
+  if (detectModelsBtn) {
+    detectModelsBtn.addEventListener("click", () => {
+      fetchModelsForProvider(providerSelect.value, apiKeyInput.value.trim());
+    });
+  }
+
+  // Auto-detect models automatically when user pastes a new API key!
+  apiKeyInput.addEventListener("paste", () => {
+    setTimeout(() => {
+      const val = apiKeyInput.value.trim();
+      if (val.length >= 16) {
+        fetchModelsForProvider(providerSelect.value, val);
+      }
+    }, 80);
   });
+
+  if (modelSearchInput) {
+    modelSearchInput.addEventListener("input", () => {
+      renderModelOptions(providerSelect.value, modelSearchInput.value, null);
+    });
+  }
 
   providerSelect.addEventListener("change", () => updateProviderUI(providerSelect.value));
 
