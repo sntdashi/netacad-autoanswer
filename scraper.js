@@ -454,8 +454,16 @@ async function runAutonomousLoop() {
   let sameQuestionAttempts = 0;
   const retriedUnansweredQs = [];
   let quizFinishedCleanly = false;
+  let didAutoResetFailedQuiz = false;
 
   try {
+    // Handle Quiz intro screen ("Start Quiz" / "Begin") automatically if user clicked Quiz Only there
+    const startQuizBtnFn = resolveFn("clickQuizStartButtonIfPresent");
+    if (startQuizBtnFn && startQuizBtnFn()) {
+      setLivePhase("STARTING QUIZ...");
+      await waitMs(1400);
+    }
+
     while (isAutonomousRunning && loopIteration < maxLoops) {
       await waitMs(0); // respect pause/stop
       if (!isAutonomousRunning) break;
@@ -463,11 +471,24 @@ async function runAutonomousLoop() {
       console.debug(`NetAcad AutoAnswer: Quiz step #${loopIteration + 1}`);
 
       const detectResultFn = resolveFn("detectQuizResultPage");
+      const detectFailedFn = resolveFn("detectQuizFailedResultPage");
+      const clickResetFn = resolveFn("clickQuizResetButton");
       const detectFn = resolveFn("detectFinalSubmitPage");
       const confirmFn = resolveFn("confirmAndSubmitFinalAssessment");
       const unansweredFn = resolveFn("clickFirstUnansweredQuestionOnSubmitPage");
 
-      // 0. Check if quiz is already completed and displaying the score/result page
+      // 0a. If user clicked Quiz Only on a FAILED Result Page ("You have not passed"), auto-Reset once & retake!
+      if (!didAutoResetFailedQuiz && !isCourseScrollerRunning && detectFailedFn && detectFailedFn() && clickResetFn) {
+        didAutoResetFailedQuiz = true;
+        apiAnswerCache.clear();
+        if (clickResetFn()) {
+          setLivePhase("RESETTING QUIZ...");
+          await waitMs(1500);
+          continue;
+        }
+      }
+
+      // 0b. Check if quiz is already completed and displaying the score/result page
       if (detectResultFn && detectResultFn()) {
         console.log("NetAcad Auto-Pilot: Quiz Result Page detected — quiz completed!");
         quizFinishedCleanly = true;
@@ -529,11 +550,25 @@ async function runAutonomousLoop() {
         sameQuestionAttempts = 0;
       }
 
+      // Wait for any background scrape (e.g. from initial page load) to release isScrapeInFlight before scraping!
+      let lockWait = 0;
+      while (isScrapeInFlight && isAutonomousRunning && lockWait < 8000) {
+        await waitMs(250);
+        lockWait += 250;
+      }
+      if (!isAutonomousRunning) break;
+
       // 2. Answer current question
-      await scrapeData();
+      setLivePhase(`SOLVING Q${loopIteration + 1}...`);
+      const scrapedOk = await scrapeData();
       await waitMs(800);  // give NetAcad time to register selection + Submit and enable Next button
 
       if (!isAutonomousRunning) break;
+      if (!scrapedOk && !(detectResultFn && detectResultFn()) && !(detectFn && detectFn())) {
+        loopIteration++;
+        await waitMs(1000);
+        continue;
+      }
 
       // 3. Re-verify result or submit page
       if (detectResultFn && detectResultFn()) {

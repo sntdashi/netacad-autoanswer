@@ -217,9 +217,13 @@ function injectFloatingButton() {
       return;
     }
     const isAutoRunning = !!(window.isAutonomousRunning || globalThis.isAutonomousRunning);
-    if (isAutoRunning) {
+    const isScrollRunning = !!(window.isCourseScrollerRunning || globalThis.isCourseScrollerRunning);
+    if (isAutoRunning || isScrollRunning) {
       const stopQuizFn = resolveFn("stopAutonomousLoop");
+      const stopScrollFn = resolveFn("stopCourseScrollerLoop");
       if (stopQuizFn) stopQuizFn();
+      if (stopScrollFn) stopScrollFn();
+      updateFloatingButtonState();
       return;
     }
 
@@ -331,8 +335,15 @@ window.addEventListener("beforeunload", (e) => {
 
 let debounceTimeout;
 function debouncedScrape() {
+  // Never steal the scrape lock from active Quiz Auto-Pilot or Course Scroller!
+  if (window.isAutonomousRunning || globalThis.isAutonomousRunning || window.isCourseScrollerRunning || globalThis.isCourseScrollerRunning) {
+    return;
+  }
   clearTimeout(debounceTimeout);
   debounceTimeout = setTimeout(() => {
+    if (window.isAutonomousRunning || globalThis.isAutonomousRunning || window.isCourseScrollerRunning || globalThis.isCourseScrollerRunning) {
+      return;
+    }
     chrome.storage.sync.get(["processOnSwitch"], (result) => {
       if (result.processOnSwitch === false) return;
       if (typeof window.scrapeData === "function") {
@@ -450,10 +461,11 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
   // ── Smart Auto-Pilot (auto-detects Checkpoint Exam / standalone Quiz vs Course Module) ──
   if (request.action === "smartAutoPilot") {
-    if (!document.querySelector("app-root")) return false;
-
     const hasQuizFn = resolveFn("detectQuizOrCheckYourUnderstandingOnPage");
     const isQuiz = !!(hasQuizFn && hasQuizFn());
+    const hasAppRoot = !!document.querySelector("app-root");
+    if (!hasAppRoot && !isQuiz) return false;
+
     const pageTxt = ((document.title || "") + " " + (document.body ? document.body.innerText : "").slice(0, 400)).toLowerCase();
     const isExamPage = pageTxt.includes("checkpoint exam") || pageTxt.includes("final exam") || pageTxt.includes("practice exam") || pageTxt.includes("module exam");
 
@@ -485,7 +497,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
   // ── Quiz Auto-Pilot ──
   if (request.action === "processPage") {
-    if (!document.querySelector("app-root")) return false;
+    const hasQuizFn = resolveFn("detectQuizOrCheckYourUnderstandingOnPage");
+    const hasAppRoot = !!document.querySelector("app-root");
+    const hasQuizEl = !!(hasQuizFn && hasQuizFn());
+    if (!hasAppRoot && !hasQuizEl) return false;
 
     if (request.showAnswers === false) {
       sendResponse({ success: true, result: false, message: "AI answers hidden by setting." });
