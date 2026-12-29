@@ -823,32 +823,82 @@ function detectQuizOrCheckYourUnderstandingOnPage() {
   return false;
 }
 
-// --- Video Auto-Completer Feature (Fast-forward to last second) ---
-function autoCompleteVideosOnPage() {
+// --- Video Auto-Completer Feature (Mute -> Start -> Wait metadata -> Seek to end -> Ended) ---
+async function autoCompleteVideosOnPage() {
   const roots = [document, ...(typeof getShadowRoots === "function" ? getShadowRoots(document) : [])];
   let videosProcessed = 0;
 
-  roots.forEach((root) => {
-    const videos = Array.from(root.querySelectorAll("video"));
-    videos.forEach((video) => {
-      try {
-        if (video.duration && !isNaN(video.duration) && video.duration > 0) {
-          video.currentTime = Math.max(0, video.duration - 0.2);
-          video.play().catch(() => {});
-          video.dispatchEvent(new Event("timeupdate", { bubbles: true }));
-          video.dispatchEvent(new Event("ended", { bubbles: true }));
-          videosProcessed++;
-          console.debug(`NetAcad AutoAnswer: Video completion triggered at ${video.currentTime}s.`);
-        } else {
-          video.play().catch(() => {});
-          video.dispatchEvent(new Event("ended", { bubbles: true }));
-          videosProcessed++;
-        }
-      } catch (err) {
-        console.error("NetAcad UI: Video fast-forward error:", err);
+  // 1. Click any video Play overlay buttons (e.g., Adapt media-view green play circle) so lazy <video> initializes
+  for (const root of roots) {
+    try {
+      const playOverlays = Array.from(
+        root.querySelectorAll(
+          ".mejs__overlay-button, .mejs__overlay-play, .vjs-big-play-button, .plyr__control--overlaid, media-view button[aria-label*='Play' i], [class*='media'] button[aria-label*='Play' i], [class*='video'] button[aria-label*='Play' i], [class*='play-button'], [class*='play-btn']"
+        )
+      );
+      for (const btn of playOverlays) {
+        if (btn.disabled || btn.offsetParent === null) continue;
+        if (btn.dataset && btn.dataset.netacadVideoClicked === "1") continue;
+        dispatchFullClickSequence(btn);
+        if (btn.dataset) btn.dataset.netacadVideoClicked = "1";
       }
-    });
-  });
+    } catch (_) {}
+  }
+
+  // Re-collect shadow roots in case clicking Play mounted a <video>
+  const postClickRoots = [document, ...(typeof getShadowRoots === "function" ? getShadowRoots(document) : [])];
+  const videos = [];
+  for (const root of postClickRoots) {
+    try {
+      root.querySelectorAll("video").forEach((v) => {
+        if (!videos.includes(v)) videos.push(v);
+      });
+    } catch (_) {}
+  }
+
+  for (const video of videos) {
+    try {
+      // Mute first so Chrome autoplay policy never blocks programmatic play()
+      video.muted = true;
+      video.setAttribute("muted", "");
+      if (video.preload === "none") video.preload = "metadata";
+
+      try {
+        await video.play();
+      } catch (_) {}
+      video.dispatchEvent(new Event("play", { bubbles: true }));
+      video.dispatchEvent(new Event("playing", { bubbles: true }));
+
+      // Wait up to 2.5s for video.duration to load if not ready yet
+      let waited = 0;
+      while ((!video.duration || isNaN(video.duration) || !isFinite(video.duration) || video.duration <= 0) && waited < 2500) {
+        await new Promise((r) => setTimeout(r, 150));
+        waited += 150;
+      }
+
+      if (video.duration && !isNaN(video.duration) && isFinite(video.duration) && video.duration > 0) {
+        // Start -> seek to near end -> let it finish naturally / fire ended
+        video.currentTime = Math.max(0, video.duration - 0.15);
+        video.dispatchEvent(new Event("seeking", { bubbles: true }));
+        video.dispatchEvent(new Event("seeked", { bubbles: true }));
+        video.dispatchEvent(new Event("timeupdate", { bubbles: true }));
+
+        await new Promise((r) => setTimeout(r, 300));
+
+        video.currentTime = video.duration;
+        video.dispatchEvent(new Event("timeupdate", { bubbles: true }));
+        video.dispatchEvent(new Event("ended", { bubbles: true }));
+        videosProcessed++;
+        console.debug(`NetAcad AutoAnswer: Video completion triggered at ${video.duration}s.`);
+      } else {
+        video.dispatchEvent(new Event("timeupdate", { bubbles: true }));
+        video.dispatchEvent(new Event("ended", { bubbles: true }));
+        videosProcessed++;
+      }
+    } catch (err) {
+      console.error("NetAcad UI: Video fast-forward error:", err);
+    }
+  }
 
   return videosProcessed;
 }

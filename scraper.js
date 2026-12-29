@@ -556,7 +556,7 @@ async function runCourseScrollerLoop() {
 
         // 1. Cohesive Sweep: Fast-forward videos + click interactive check/flipcard buttons
         const videoFn = resolveFn("autoCompleteVideosOnPage");
-        if (videoFn) videoFn();
+        if (videoFn) await videoFn();
 
         const checkBtnFn = resolveFn("autoClickAllCheckButtonsOnPage");
         if (checkBtnFn) checkBtnFn();
@@ -614,6 +614,9 @@ async function runCourseScrollerLoop() {
         // 3. One-Pass Fast Page Scroll
         const scrollFn = resolveFn("autoScrollModulePage");
         if (scrollFn) await scrollFn();
+
+        // Re-sweep videos in case any lazy-loaded after scrolling into view
+        if (videoFn) await videoFn();
 
         if (!isCourseScrollerRunning) break;
 
