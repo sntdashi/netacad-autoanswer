@@ -472,6 +472,10 @@ function parseRateLimitDelayMs(errorMsg) {
   return 6000;
 }
 
+// Remember quota-exhausted models for 5 minutes so we don't waste 12s+ retrying dead models on every single question!
+const quotaCooldownMap = new Map();
+const QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
+
 async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = false, retries = 3, images = []) {
   const cfg = await getProviderConfig();
   const apiKey = overrideApiKey || cfg.apiKey;
@@ -482,16 +486,25 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
     throw new Error(`API Key for ${provider} is missing. Please set it in extension popup.`);
   }
 
-  // Build Gemini fallback chain so 404/503/429 on one model automatically falls back to working Gemini models
-  const geminiChain = provider === "gemini"
+  // Build Gemini fallback chain, putting non-cooled-down models FIRST so we jump straight to a working model in 0ms!
+  const now = Date.now();
+  const rawChain = provider === "gemini"
     ? [...new Set([model, "gemini-3.5-flash", "gemini-3.5-flash-lite"].filter(Boolean))]
     : [model];
+  const activeChain = rawChain.filter((m) => (quotaCooldownMap.get(`${provider}:${m}`) || 0) <= now);
+  const geminiChain = activeChain.length > 0 ? activeChain : [rawChain[rawChain.length - 1]];
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     const activeModel =
       provider === "gemini"
         ? geminiChain[Math.min(attempt, geminiChain.length - 1)]
         : model;
+    const nextModel =
+      provider === "gemini"
+        ? geminiChain[Math.min(attempt + 1, geminiChain.length - 1)]
+        : model;
+    const willSwitchModel = activeModel !== nextModel;
+
     try {
       switch (provider) {
         case "groq":
@@ -509,7 +522,7 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
     } catch (err) {
       const errMsg = err ? err.message || "" : "";
       const lowerErr = errMsg.toLowerCase();
-      const isRateLimit = errMsg.includes("429") || lowerErr.includes("rate_limit") || lowerErr.includes("rate limit");
+      const isRateLimit = errMsg.includes("429") || lowerErr.includes("rate_limit") || lowerErr.includes("rate limit") || lowerErr.includes("exceeded your current quota");
       const isModelNotFound = provider === "gemini" && (errMsg.includes("404") || lowerErr.includes("not_found") || lowerErr.includes("no longer available"));
       const isTransientServer =
         errMsg.includes("503") ||
@@ -518,13 +531,20 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
         errMsg.includes("504") ||
         lowerErr.includes("unavailable") ||
         lowerErr.includes("high demand") ||
-        lowerErr.includes("overloaded");
+        lowerErr.includes("overloaded") ||
+        lowerErr.includes("timed out");
+
+      // Cooldown quota-exhausted / 404 model for 5 minutes so future questions skip it immediately!
+      if (isRateLimit || isModelNotFound) {
+        quotaCooldownMap.set(`${provider}:${activeModel}`, Date.now() + QUOTA_COOLDOWN_MS);
+      }
 
       if ((isRateLimit || isTransientServer || isModelNotFound) && attempt < retries) {
-        const waitMs = isModelNotFound ? 200 : (isRateLimit ? parseRateLimitDelayMs(errMsg) : (attempt + 1) * 2000);
-        const waitSec = Math.round(waitMs / 1000);
-        logDebug("API-RETRY", `${provider}/${activeModel} err=${errMsg.slice(0, 100)} retry=${attempt + 1}/${retries}`);
-        console.warn(`NetAcad AI Engine: ${isModelNotFound ? "Model unavailable (404)" : isRateLimit ? "Rate limit (429)" : "Server spike (503)"} on ${provider} (${activeModel}). Falling back / retrying attempt ${attempt + 1}/${retries} in ${waitSec}s...`);
+        // If switching to a DIFFERENT model in the fallback chain, switch IMMEDIATELY (100ms) instead of sleeping 6s!
+        const waitMs = willSwitchModel
+          ? 100
+          : (isRateLimit ? parseRateLimitDelayMs(errMsg) : (attempt + 1) * 1500);
+        logDebug("API-RETRY", `${provider}/${activeModel} -> ${nextModel} (${waitMs}ms) err=${errMsg.slice(0, 80)}`);
         await new Promise((r) => setTimeout(r, waitMs));
       } else {
         logDebug("API-ERR", `${provider}/${activeModel} FAILED: ${errMsg.slice(0, 140)}`);

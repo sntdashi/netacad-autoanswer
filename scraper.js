@@ -382,6 +382,33 @@ ${m.options.map((o) => `  - ${o.text}`).join("\n")}`;
  *
  * Returns "new_question" | "final_submit" | "timeout".
  */
+// Helper: reliably read visible question text (piercing nested base-view shadow DOM)
+function getVisibleQuestionSnippet() {
+  try {
+    const getRootsFn = resolveFn("getShadowRoots");
+    const extractFn = resolveFn("extractQuestionAndAnswers");
+    const allRoots = [document, ...(getRootsFn ? getRootsFn(document) : [])];
+    for (const root of allRoots) {
+      const mcqs = root.querySelectorAll("mcq-view, object-matching-view, fill-blank-view");
+      for (const mcq of mcqs) {
+        if (!mcq || !mcq.shadowRoot || !isVisibleQuestionEl(mcq)) continue;
+        if (extractFn) {
+          const ex = extractFn(mcq, 0);
+          if (ex && ex.questionText && !ex.questionText.startsWith("Error") && ex.questionText !== "Question text not found") {
+            return ex.questionText.trim().slice(0, 80);
+          }
+        }
+        const innerRoots = [mcq.shadowRoot, ...(getRootsFn ? getRootsFn(mcq) : [])];
+        for (const ir of innerRoots) {
+          const t = (ir.textContent || "").replace(/\s+/g, " ").trim();
+          if (t.length > 10) return t.slice(0, 80);
+        }
+      }
+    }
+  } catch (_) {}
+  return "";
+}
+
 async function waitForNextQuestionOrFinalPage(previousQuestionSnippet, timeoutMs = 4000) {
   const step = 80;
   let elapsed = 0;
@@ -395,24 +422,11 @@ async function waitForNextQuestionOrFinalPage(previousQuestionSnippet, timeoutMs
     if (detectResultFn && detectResultFn()) return "quiz_result";
     if (detectFinalFn && detectFinalFn()) return "final_submit";
 
-    // Look for any VISIBLE mcq-view / object-matching-view at ANY Shadow DOM depth with a different question text
-    try {
-      const getRootsFn = resolveFn("getShadowRoots");
-      const allRoots = [document, ...(getRootsFn ? getRootsFn(document) : [])];
-      for (const root of allRoots) {
-        const mcqs = root.querySelectorAll("mcq-view, object-matching-view, fill-blank-view");
-        for (const mcq of mcqs) {
-          if (!mcq || !mcq.shadowRoot || !isVisibleQuestionEl(mcq)) continue;
-          const questionEl = mcq.shadowRoot.querySelector(
-            "div.component__body-inner.mcq__body-inner, div.component__body, .mcq__prompt, .prompt"
-          );
-          const currentSnippet = (questionEl ? questionEl.innerText : (mcq.shadowRoot.textContent || "")).trim().slice(0, 80);
-          if (currentSnippet && currentSnippet !== previousQuestionSnippet) {
-            return "new_question";
-          }
-        }
-      }
-    } catch (_) {}
+    // Look for any VISIBLE mcq-view / object-matching-view with a different question text
+    const currentSnippet = getVisibleQuestionSnippet();
+    if (currentSnippet && currentSnippet !== previousQuestionSnippet) {
+      return "new_question";
+    }
 
     await new Promise((r) => setTimeout(r, step));
     elapsed += step;
@@ -516,24 +530,8 @@ async function runAutonomousLoop() {
         break;
       }
 
-      // Capture current VISIBLE question snippet (skip hidden previous Q1..QN in DOM!)
-      let currentQuestionSnippet = "";
-      try {
-        const getRootsFn = resolveFn("getShadowRoots");
-        const allRoots = [document, ...(getRootsFn ? getRootsFn(document) : [])];
-        for (const root of allRoots) {
-          const mcqs = root.querySelectorAll("mcq-view, object-matching-view, fill-blank-view");
-          for (const mcq of mcqs) {
-            if (!mcq || !mcq.shadowRoot || !isVisibleQuestionEl(mcq)) continue;
-            const qEl = mcq.shadowRoot.querySelector(
-              "div.component__body-inner.mcq__body-inner, div.component__body, .mcq__prompt, .prompt"
-            );
-            currentQuestionSnippet = (qEl ? qEl.innerText : (mcq.shadowRoot.textContent || "")).trim().slice(0, 80);
-            if (currentQuestionSnippet) break;
-          }
-          if (currentQuestionSnippet) break;
-        }
-      } catch (_) {}
+      // Capture current VISIBLE question snippet (piercing nested base-view shadow DOM!)
+      const currentQuestionSnippet = getVisibleQuestionSnippet();
 
       // Sync exhibit/topology tab if question references "Question N Topology" (e.g. Question 2 Topology)
       const syncTabFn = resolveFn("syncQuestionExhibitTab");
