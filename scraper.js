@@ -124,6 +124,20 @@ function stopCourseScrollerLoop() {
   return { isRunning: false };
 }
 
+// Helper: true only for the currently visible question element (NetAcad keeps previous Q1..QN mcq-views hidden in DOM!)
+function isVisibleQuestionEl(el) {
+  if (!el) return false;
+  try {
+    const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    if (rect && (rect.width === 0 || rect.height === 0)) return false;
+    const cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+    if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0")) return false;
+    return true;
+  } catch (_) {
+    return true;
+  }
+}
+
 // ─────────────────────────────────────────────
 // FUNCTION 1: QUIZ SCRAPER
 // ─────────────────────────────────────────────
@@ -161,16 +175,20 @@ async function scrapeData(currentAttempt = 1) {
       const getRootsFn = resolveFn("getShadowRoots");
       const allRoots = [document, ...(getRootsFn ? getRootsFn(document) : [])];
       const seenEls = new Set();
+      const allCandidates = [];
       for (const root of allRoots) {
         try {
           root.querySelectorAll("mcq-view, object-matching-view, fill-blank-view").forEach((el) => {
             if (!seenEls.has(el)) {
               seenEls.add(el);
-              mcqViewElements.push(el);
+              allCandidates.push(el);
             }
           });
         } catch (_) {}
       }
+      // Prefer currently VISIBLE question elements (skip hidden previous Q1..QN kept in DOM by NetAcad)
+      const visibleCandidates = allCandidates.filter(isVisibleQuestionEl);
+      mcqViewElements = visibleCandidates.length > 0 ? visibleCandidates : allCandidates;
       if (mcqViewElements.length === 0) {
         earlyExitReason = "No mcq-view, object-matching-view, or fill-blank-view found in any Shadow DOM root.";
       }
@@ -367,14 +385,14 @@ async function waitForNextQuestionOrFinalPage(previousQuestionSnippet, timeoutMs
     if (detectResultFn && detectResultFn()) return "quiz_result";
     if (detectFinalFn && detectFinalFn()) return "final_submit";
 
-    // Look for any mcq-view / object-matching-view at ANY Shadow DOM depth with a different question text
+    // Look for any VISIBLE mcq-view / object-matching-view at ANY Shadow DOM depth with a different question text
     try {
       const getRootsFn = resolveFn("getShadowRoots");
       const allRoots = [document, ...(getRootsFn ? getRootsFn(document) : [])];
       for (const root of allRoots) {
         const mcqs = root.querySelectorAll("mcq-view, object-matching-view, fill-blank-view");
         for (const mcq of mcqs) {
-          if (!mcq || !mcq.shadowRoot) continue;
+          if (!mcq || !mcq.shadowRoot || !isVisibleQuestionEl(mcq)) continue;
           const questionEl = mcq.shadowRoot.querySelector(
             "div.component__body-inner.mcq__body-inner, div.component__body, .mcq__prompt, .prompt"
           );
@@ -448,20 +466,22 @@ async function runAutonomousLoop() {
         break;
       }
 
-      // Capture current question snippet (deep recursive Shadow DOM search)
+      // Capture current VISIBLE question snippet (skip hidden previous Q1..QN in DOM!)
       let currentQuestionSnippet = "";
       try {
         const getRootsFn = resolveFn("getShadowRoots");
         const allRoots = [document, ...(getRootsFn ? getRootsFn(document) : [])];
         for (const root of allRoots) {
-          const mcq = root.querySelector("mcq-view, object-matching-view, fill-blank-view");
-          if (mcq && mcq.shadowRoot) {
+          const mcqs = root.querySelectorAll("mcq-view, object-matching-view, fill-blank-view");
+          for (const mcq of mcqs) {
+            if (!mcq || !mcq.shadowRoot || !isVisibleQuestionEl(mcq)) continue;
             const qEl = mcq.shadowRoot.querySelector(
               "div.component__body-inner.mcq__body-inner, div.component__body, .mcq__prompt, .prompt"
             );
             currentQuestionSnippet = (qEl ? qEl.innerText : (mcq.shadowRoot.textContent || "")).trim().slice(0, 80);
             if (currentQuestionSnippet) break;
           }
+          if (currentQuestionSnippet) break;
         }
       } catch (_) {}
 
