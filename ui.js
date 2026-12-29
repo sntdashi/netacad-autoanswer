@@ -327,12 +327,12 @@ async function extractQuestionImagesAsBase64(mcqViewElement, questionText = "") 
       if (encoded) results.push(encoded);
     }
 
-    // 3. Guaranteed Vision fallback: if question references an exhibit/topology/diagram/figure/table
-    // OR no <img> was extracted (e.g. SVG/canvas topology), capture a real screenshot of the visible tab!
+    // 3. Smart Vision Screenshot: ONLY capture tab screenshot when the question actually references
+    // a visual exhibit/topology/diagram/figure/table OR when a visible diagram image/SVG exists!
+    // (Avoids wasting Vision tokens & hitting Gemini 429 rate limits on pure text-only questions.)
     const needsVisualContext =
-      /\b(exhibit|topology|diagram|graphic|figure|shown|refer to|image|table|output)\b/i.test(questionText || "");
-    if ((results.length === 0 || needsVisualContext) && typeof chrome !== "undefined" && chrome.runtime) {
-      // Scroll top of the exhibit/page into view briefly if needed so the diagram is visible in the screenshot
+      /\b(exhibit|topology|diagram|graphic|figure|shown|refer to|image|table|output|screenshot|picture|chart)\b/i.test(questionText || "");
+    if ((needsVisualContext || imgEls.length > 0) && typeof chrome !== "undefined" && chrome.runtime) {
       if (needsVisualContext && imgEls.length > 0) {
         try {
           imgEls[0].scrollIntoView({ behavior: "instant", block: "center" });
@@ -346,7 +346,6 @@ async function extractQuestionImagesAsBase64(mcqViewElement, questionText = "") 
         });
       });
       if (shot) {
-        // Put the real tab screenshot FIRST so the AI always sees the exact visual exhibit
         results.unshift(shot);
       }
     }
@@ -1958,6 +1957,35 @@ function detectFinalSubmitPage() {
   return null;
 }
 
+// --- If on "Submit My Assessment" and NetAcad reports unanswered questions (e.g. "You have 2 unanswered questions: [Q3] [Q4]"),
+// click the first unanswered Q button so the quiz solver goes back and answers it before final submit! ---
+function clickFirstUnansweredQuestionOnSubmitPage(alreadyRetriedQs = []) {
+  try {
+    const finalRoot = detectFinalSubmitPage();
+    if (!finalRoot) return null;
+
+    const retriedSet = new Set(alreadyRetriedQs || []);
+    const roots = [finalRoot, document, ...getShadowRoots(document)];
+
+    for (const root of roots) {
+      const txt = (root.innerText || root.textContent || "").toLowerCase();
+      if (!txt.includes("unanswered question")) continue;
+
+      const btns = Array.from(root.querySelectorAll("button, a, [role='button']"));
+      for (const btn of btns) {
+        if (btn.disabled || btn.offsetParent === null) continue;
+        const label = (btn.innerText || btn.textContent || "").trim();
+        if (/^Q\d+$/i.test(label) && !retriedSet.has(label.toUpperCase())) {
+          console.log(`NetAcad Quiz: Found unanswered question "${label}" on Submit page — jumping back to answer it!`);
+          dispatchFullClickSequence(btn);
+          return label.toUpperCase();
+        }
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
 function confirmAndSubmitFinalAssessment() {
   try {
     const finalRoot = detectFinalSubmitPage();
@@ -2429,6 +2457,7 @@ const exportsList = {
   autoSubmitQuestion,
   autoSubmitCurrentQuestion,
   detectFinalSubmitPage,
+  clickFirstUnansweredQuestionOnSubmitPage,
   detectQuizResultPage,
   detectQuizFailedResultPage,
   clickQuizResetButton,

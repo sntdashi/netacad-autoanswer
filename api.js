@@ -437,7 +437,7 @@ function parseRateLimitDelayMs(errorMsg) {
   return 6000;
 }
 
-async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = false, retries = 2, images = []) {
+async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = false, retries = 3, images = []) {
   const cfg = await getProviderConfig();
   const apiKey = overrideApiKey || cfg.apiKey;
   const provider = cfg.provider;

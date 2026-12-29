@@ -411,6 +411,7 @@ async function runAutonomousLoop() {
   const maxLoops = 60;
   let lastQuestionSnippet = "";
   let sameQuestionAttempts = 0;
+  const retriedUnansweredQs = [];
 
   try {
     while (isAutonomousRunning && loopIteration < maxLoops) {
@@ -422,6 +423,7 @@ async function runAutonomousLoop() {
       const detectResultFn = resolveFn("detectQuizResultPage");
       const detectFn = resolveFn("detectFinalSubmitPage");
       const confirmFn = resolveFn("confirmAndSubmitFinalAssessment");
+      const unansweredFn = resolveFn("clickFirstUnansweredQuestionOnSubmitPage");
 
       // 0. Check if quiz is already completed and displaying the score/result page
       if (detectResultFn && detectResultFn()) {
@@ -429,11 +431,20 @@ async function runAutonomousLoop() {
         break;
       }
 
-      // 1. Check for final submit page immediately
+      // 1. Check for final submit page: rescue any unanswered questions FIRST before confirming submit!
       if (detectFn && detectFn()) {
+        const jumpedQ = unansweredFn ? unansweredFn(retriedUnansweredQs) : null;
+        if (jumpedQ) {
+          retriedUnansweredQs.push(jumpedQ);
+          lastQuestionSnippet = "";
+          sameQuestionAttempts = 0;
+          await waitMs(1000);
+          loopIteration++;
+          continue;
+        }
         console.log("NetAcad AutoAnswer: Final submit page detected — confirming & submitting.");
         if (confirmFn) confirmFn();
-        await waitMs(1000);
+        await waitMs(1200);
         break;
       }
 
@@ -484,7 +495,17 @@ async function runAutonomousLoop() {
         break;
       }
       if (detectFn && detectFn()) {
+        const jumpedQ = unansweredFn ? unansweredFn(retriedUnansweredQs) : null;
+        if (jumpedQ) {
+          retriedUnansweredQs.push(jumpedQ);
+          lastQuestionSnippet = "";
+          sameQuestionAttempts = 0;
+          await waitMs(1000);
+          loopIteration++;
+          continue;
+        }
         if (confirmFn) confirmFn();
+        await waitMs(1200);
         break;
       }
 
