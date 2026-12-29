@@ -610,89 +610,58 @@ async function runCourseScrollerLoop() {
         if (!isCourseScrollerRunning) break;
         const pageFingerprintBeforeNav = getCurrentPageContentFingerprint();
 
-        // 1. Cohesive Sweep: Fast-forward videos + click interactive check/flipcard buttons
-        const videoFn = resolveFn("autoCompleteVideosOnPage");
-        if (videoFn) await videoFn();
-
-        const checkBtnFn = resolveFn("autoClickAllCheckButtonsOnPage");
-        if (checkBtnFn) checkBtnFn();
-
-        const interactFn = resolveFn("autoInteractWithPageComponents");
-        if (interactFn) {
-          // Arm short auto-close window so any Lab/PDF tab spawned by window.open() closes automatically
-          // and focus stays on the NetAcad course tab.
-          if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
-            chrome.runtime.sendMessage({ action: "armAutoCloseResourceTabs", durationMs: 4000 }, () => {
-              void chrome.runtime.lastError;
-            });
-          }
-          const count = interactFn();
-          if (count > 0) await waitMsScroller(500);
-        }
-
-        // Record page data into local storage database
-        await recordPageData();
-
-        // 2. Auto-Start & Auto-Solve any "Check Your Understanding" / Module Quiz on page
-        // Automatically clicks "Start" if quiz is on an intro screen, then solves all questions -> Submit -> Next -> Final Submit!
+        // 1. CHECK FOR QUIZ FIRST! Never click "Check"/scroll/leave before finishing a quiz 100%!
         const startQuizBtnFn = resolveFn("clickQuizStartButtonIfPresent");
         if (startQuizBtnFn && startQuizBtnFn()) {
-          await waitMsScroller(1200); // wait for quiz questions to render after clicking Start
+          await waitMsScroller(1500); // wait for quiz questions to render after clicking Start
         }
 
         const hasQuizFn = resolveFn("detectQuizOrCheckYourUnderstandingOnPage");
-        const scrapeFn = resolveFn("scrapeData");
-        const detectFinalFn = resolveFn("detectFinalSubmitPage");
-        const confirmFinalFn = resolveFn("confirmAndSubmitFinalAssessment");
         const detectResultFn = resolveFn("detectQuizResultPage");
-        const nextBtnFn = resolveFn("clickNextQuestionButton") || resolveFn("clickNextQuestionTab");
+        const isAlreadyQuizResult = !!(detectResultFn && detectResultFn());
+        const isQuizPage = !!(hasQuizFn && hasQuizFn());
 
-        if (hasQuizFn && hasQuizFn() && scrapeFn) {
-          const MAX_QUESTIONS_PER_QUIZ = 30;
-          let qStep = 0;
-          while (isCourseScrollerRunning && qStep < MAX_QUESTIONS_PER_QUIZ) {
-            if (detectResultFn && detectResultFn()) {
-              console.log("NetAcad Course Scroller: Quiz Result page reached!");
-              break;
+        if (isQuizPage && !isAlreadyQuizResult) {
+          console.log("NetAcad Course Scroller: Quiz detected — pausing scroll and running full Quiz Auto-Pilot until finished!");
+          await recordPageData();
+          // Delegate completely to the full Quiz Auto-Pilot loop (waits for DOM readiness, submits every question, confirms Final Submit)
+          await runAutonomousLoop();
+          if (!isCourseScrollerRunning) break;
+          // Wait for ResultPage & NetAcad backend to register the 100% score
+          await waitMsScroller(1800);
+        } else if (!isAlreadyQuizResult) {
+          // 2. Non-quiz page (Reading / Video / Lab / Activity): videos + interactive widgets + scroll
+          const videoFn = resolveFn("autoCompleteVideosOnPage");
+          if (videoFn) await videoFn();
+
+          const checkBtnFn = resolveFn("autoClickAllCheckButtonsOnPage");
+          if (checkBtnFn) checkBtnFn();
+
+          const interactFn = resolveFn("autoInteractWithPageComponents");
+          if (interactFn) {
+            // Arm short auto-close window so any Lab/PDF tab spawned by window.open() closes automatically
+            // and focus stays on the NetAcad course tab.
+            if (typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
+              chrome.runtime.sendMessage({ action: "armAutoCloseResourceTabs", durationMs: 4000 }, () => {
+                void chrome.runtime.lastError;
+              });
             }
-            if (detectFinalFn && detectFinalFn()) {
-              console.log("NetAcad Course Scroller: Final quiz submit page reached — confirming!");
-              if (confirmFinalFn) confirmFinalFn();
-              await waitMsScroller(1000);
-              break;
-            }
-
-            await scrapeFn();          // answer + auto-select + auto-submit current question
-            await waitMsScroller(350); // allow selection & submit to register
-
-            if (!isCourseScrollerRunning) break;
-
-            if (detectResultFn && detectResultFn()) break;
-            if (detectFinalFn && detectFinalFn()) {
-              if (confirmFinalFn) confirmFinalFn();
-              await waitMsScroller(1000);
-              break;
-            }
-
-            // Try to advance to next question in this quiz
-            const moved = nextBtnFn ? nextBtnFn() : false;
-            if (!moved) {
-              break;
-            }
-            await waitMsScroller(750); // wait for next question to render
-            qStep++;
-
-            if (!hasQuizFn || !hasQuizFn()) break;
+            const count = interactFn();
+            if (count > 0) await waitMsScroller(500);
           }
-          console.debug(`NetAcad AutoAnswer: Course Scroller — processed ${qStep + 1} question(s) on quiz page.`);
+
+          // Record page data into local storage database
+          await recordPageData();
+
+          // 3. Multi-Container Calm Page Scroll
+          const scrollFn = resolveFn("autoScrollModulePage");
+          if (scrollFn) await scrollFn();
+
+          // Re-sweep videos in case any lazy-loaded after scrolling into view
+          if (videoFn) await videoFn();
+        } else {
+          console.log("NetAcad Course Scroller: Already on Quiz Result page — advancing to next topic.");
         }
-
-        // 3. One-Pass Fast Page Scroll
-        const scrollFn = resolveFn("autoScrollModulePage");
-        if (scrollFn) await scrollFn();
-
-        // Re-sweep videos in case any lazy-loaded after scrolling into view
-        if (videoFn) await videoFn();
 
         // Record current page's topic number/title in visitedTopics so we never loop back to it
         // (even if NetAcad's sidebar checkmark lags behind after a 100% quiz ResultPage!)
