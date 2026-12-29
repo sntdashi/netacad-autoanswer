@@ -393,8 +393,10 @@ ${m.options.map((o) => `  - ${o.text}`).join("\n")}`;
     } else {
       const answers = batchApiResponse.answers;
       apiAnswerCache.set(fingerprint, answers);
+      const logFn = resolveFn("logDebug");
       for (let i = 0; i < allQuestionsData.length; i++) {
         const answer = answers[i] || "Error: No answer for this question in batch response.";
+        if (logFn) logFn("ANSWER", `Q="${(allQuestionsData[i].question || "").slice(0, 45)}" -> "${String(answer).slice(0, 90)}"`);
         await processSingleQuestionFn(allQuestionsData[i].mcqViewElement, allQuestionsData[i].originalIndex, apiKey, answer);
       }
     }

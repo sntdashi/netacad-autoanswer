@@ -155,14 +155,24 @@ function inferCourseSubject() {
   return "Cisco networking";
 }
 
+function extractRequiredChoiceCount(questionText) {
+  const txt = (questionText || "").toLowerCase();
+  if (/choose\s+two|select\s+two|pilih\s+dua|\(2\)/.test(txt)) return 2;
+  if (/choose\s+three|select\s+three|pilih\s+tiga|\(3\)/.test(txt)) return 3;
+  if (/choose\s+four|select\s+four|pilih\s+empat|\(4\)/.test(txt)) return 4;
+  return null;
+}
+
 function buildSinglePrompt(question, answers, questionType = null, hasImages = false) {
   const isMatching = question.toLowerCase().includes("matching question") || question.toLowerCase().includes("order");
-  const inferredType = isMatching ? "OBJECT_MATCHING" : (questionType || "MCQ_SINGLE");
+  const reqCount = extractRequiredChoiceCount(question);
+  const inferredType = isMatching ? "OBJECT_MATCHING" : (reqCount ? "MCQ_MULTIPLE" : (questionType || "MCQ_SINGLE"));
   const subject = inferCourseSubject();
+  const countRule = reqCount ? `\nIMPORTANT: This question requires EXACTLY ${reqCount} correct option(s) separated by ' /// '.\n` : "";
   const visionNote = hasImages
-    ? `\nVISUAL EXHIBIT ATTACHED: Carefully inspect the attached screenshot/topology diagram(s) — read all device names (PC1, PC2, switches, routers), VLAN labels, trunk/access ports, IP addresses, MAC tables, and connections BEFORE choosing an answer.\n`
+    ? `\nVISUAL EXHIBIT ATTACHED: Carefully inspect the attached screenshot/topology diagram(s) — read all device names, VLANs, ports, IP addresses, MAC tables, and connections BEFORE answering.\n`
     : "";
-  return `You are a CCNA/Cisco Networking Academy expert in ${subject}. Think carefully step-by-step before selecting the exact correct answer.${visionNote}
+  return `You are a certified Cisco CCNA / Networking Academy expert in ${subject}. Verify every technical detail carefully (e.g. DHCPv4 DORA & T1/T2 lease renewal, DHCPv6/SLAAC, STP/RSTP, VLANs/trunks, EtherChannel, HSRP/FHRP, subnetting, CLI syntax).${visionNote}${countRule}
 Question:
 ${question}
 
@@ -170,23 +180,26 @@ Options / Available items:
 ${answers.map((a, i) => `${i + 1}. ${a}`).join("\n")}
 
 INSTRUCTIONS:
-1. Confirm question type in "type" (hint: "${inferredType}"; valid: "MCQ_SINGLE", "MCQ_MULTIPLE", "OBJECT_MATCHING", "FILL_IN_BLANK").
-2. Put the exact final answer in "answer":
-   - MCQ_SINGLE: exact option text.
-   - MCQ_MULTIPLE: ALL correct options separated by ' /// '.
+1. Write a short 1-sentence technical check in "reason" (max 15 words).
+2. Confirm question type in "type" (hint: "${inferredType}"; valid: "MCQ_SINGLE", "MCQ_MULTIPLE", "OBJECT_MATCHING", "FILL_IN_BLANK").
+3. Put the exact final answer in "answer" using EXACT text copied from the Options list:
+   - MCQ_SINGLE: exact option text of the single best answer.
+   - MCQ_MULTIPLE: ALL ${reqCount ? reqCount + " " : ""}correct options separated by ' /// '.
    - OBJECT_MATCHING: 'A: <exact text> /// B: <exact text>'.
    - FILL_IN_BLANK: exact text to type.
 
 Output ONLY valid JSON:
-{"type":"${inferredType}","answer":"exact answer string"}`;
+{"reason":"max 15 words","type":"${inferredType}","answer":"exact answer string"}`;
 }
 
 function buildBatchPrompt(questionsWithAnswers, hasImages = false) {
   const formattedQuestions = questionsWithAnswers
     .map((q, idx) => {
       const isMatching = q.question.toLowerCase().includes("matching question") || q.question.toLowerCase().includes("order");
-      const typeHint = isMatching ? "OBJECT_MATCHING" : (q.questionType || "MCQ_SINGLE");
-      return `[QUESTION ${idx + 1}] (DOM-DETECTED TYPE: ${typeHint})
+      const reqCount = extractRequiredChoiceCount(q.question);
+      const typeHint = isMatching ? "OBJECT_MATCHING" : (reqCount ? "MCQ_MULTIPLE" : (q.questionType || "MCQ_SINGLE"));
+      const countHint = reqCount ? ` [SELECT EXACTLY ${reqCount} OPTIONS]` : "";
+      return `[QUESTION ${idx + 1}] (DOM-DETECTED TYPE: ${typeHint}${countHint})
 ${q.question}
 Options / Items:
 ${q.answers.map((a, i) => `${i + 1}. ${a}`).join("\n")}`;
@@ -195,16 +208,18 @@ ${q.answers.map((a, i) => `${i + 1}. ${a}`).join("\n")}`;
 
   const subject = inferCourseSubject();
   const visionNote = hasImages
-    ? `\nVISUAL EXHIBIT ATTACHED: Carefully inspect the attached screenshot/topology diagram(s) — read all device names (PC1-PC6, switches, routers), VLAN labels, trunk/access ports, IP addresses, MAC tables, and connections BEFORE answering.\n`
+    ? `\nVISUAL EXHIBIT ATTACHED: Carefully inspect the attached screenshot/topology diagram(s) BEFORE answering.\n`
     : "";
-  return `You are a CCNA/Cisco Networking Academy expert in ${subject} answering quiz questions. Think carefully step-by-step before selecting each answer.${visionNote}
+  return `You are a certified Cisco CCNA / Networking Academy expert in ${subject}. Verify every technical detail carefully (DHCPv4 DORA & T1/T2 renewal, DHCPv6/SLAAC, STP/RSTP, VLANs/trunks, EtherChannel, HSRP/FHRP, subnetting, CLI syntax).${visionNote}
 ${formattedQuestions}
 
 CRITICAL INSTRUCTIONS:
-- Honor "DOM-DETECTED TYPE" unless wording contradicts it.
+- Write a concise 1-sentence technical check in "reason" (max 15 words) BEFORE "answer" for accuracy.
+- Honor "DOM-DETECTED TYPE" and any "[SELECT EXACTLY N OPTIONS]" requirement strictly.
+- Copy option text VERBATIM from the Options list (do not paraphrase).
 - MCQ_SINGLE: exact option text. MCQ_MULTIPLE: ALL correct options separated by ' /// '. OBJECT_MATCHING: 'A: <exact text> /// B: <exact text>'.
 - Return ONLY valid JSON with ${questionsWithAnswers.length} item(s) in order:
-{"results":[{"type":"MCQ_SINGLE","answer":"exact option text"}]}`;
+{"results":[{"reason":"max 15 words","type":"MCQ_SINGLE","answer":"exact option text"}]}`;
 }
 
 // Robust JSON Extractor & Sanitizer
