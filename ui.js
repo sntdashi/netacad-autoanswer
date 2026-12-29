@@ -1954,6 +1954,21 @@ function detectQuizFailedResultPage() {
   return null;
 }
 
+function readQuizResultScorePercent() {
+  try {
+    const roots = [document, ...getShadowRoots(document)];
+    for (const root of roots) {
+      const text = (root.innerText || root.textContent || "");
+      const m = text.match(/you\s+have\s+scored\s+(\d{1,3})\s*%/i) || text.match(/\bscore[:\s]+(\d{1,3})\s*%/i);
+      if (m) {
+        const pct = parseInt(m[1], 10);
+        if (!isNaN(pct) && pct >= 0 && pct <= 100) return pct;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
 function clickQuizResetButton() {
   const roots = [document, ...getShadowRoots(document)];
   for (const root of roots) {
@@ -2528,6 +2543,7 @@ const exportsList = {
   clickFirstUnansweredQuestionOnSubmitPage,
   detectQuizResultPage,
   detectQuizFailedResultPage,
+  readQuizResultScorePercent,
   clickQuizResetButton,
   confirmAndSubmitFinalAssessment,
   clickQuestionTabByIndex,

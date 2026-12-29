@@ -1,6 +1,8 @@
 // Multi-Provider AI Engine for NetAcad Copilot v3.0
 
 // Rolling debug ring-buffer stored in chrome.storage.local (last 80 events) for 1-click Copy Debug Log
+// Serialized via promise chain so back-to-back calls in tight loops never overwrite each other!
+let logWriteChain = Promise.resolve();
 function logDebug(tag, message) {
   try {
     const ts = new Date().toTimeString().slice(0, 8);
@@ -8,13 +10,18 @@ function logDebug(tag, message) {
     const line = `[${ts}][${frameTag}][${tag}] ${String(message).slice(0, 260)}`;
     console.debug("NetAcad Copilot:", line);
     if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-      chrome.storage.local.get(["copilotDebugLogs"], (res) => {
-        if (chrome.runtime && chrome.runtime.lastError) return;
-        const logs = Array.isArray(res && res.copilotDebugLogs) ? res.copilotDebugLogs : [];
-        logs.push(line);
-        if (logs.length > 80) logs.splice(0, logs.length - 80);
-        chrome.storage.local.set({ copilotDebugLogs: logs });
-      });
+      logWriteChain = logWriteChain.then(
+        () =>
+          new Promise((resolve) => {
+            chrome.storage.local.get(["copilotDebugLogs"], (res) => {
+              if (chrome.runtime && chrome.runtime.lastError) return resolve();
+              const logs = Array.isArray(res && res.copilotDebugLogs) ? res.copilotDebugLogs : [];
+              logs.push(line);
+              if (logs.length > 80) logs.splice(0, logs.length - 80);
+              chrome.storage.local.set({ copilotDebugLogs: logs }, () => resolve());
+            });
+          })
+      );
     }
   } catch (_) {}
 }
@@ -176,19 +183,22 @@ function extractRequiredChoiceCount(questionText) {
   return null;
 }
 
-function buildSinglePrompt(question, answers, questionType = null, hasImages = false, wrongAnswers = []) {
+function buildSinglePrompt(question, answers, questionType = null, hasImages = false, wrongAnswers = [], auditContext = null) {
   const isMatching = question.toLowerCase().includes("matching question") || question.toLowerCase().includes("order");
   const reqCount = extractRequiredChoiceCount(question);
   const inferredType = isMatching ? "OBJECT_MATCHING" : (reqCount ? "MCQ_MULTIPLE" : (questionType || "MCQ_SINGLE"));
   const subject = inferCourseSubject();
   const countRule = reqCount ? `\nIMPORTANT: This question requires EXACTLY ${reqCount} correct option(s) separated by ' /// '.\n` : "";
   const wrongRule = Array.isArray(wrongAnswers) && wrongAnswers.length > 0
-    ? `\nCRITICAL — PREVIOUS WRONG ANSWER(S) ALREADY REJECTED BY THE QUIZ GRADER (DO NOT REPEAT THESE!):\n${wrongAnswers.map((w) => `- "${w}" -> INCORRECT!`).join("\n")}\nYou MUST choose a DIFFERENT answer or combination from the Options list.\n`
+    ? `\nPROVEN WRONG ANSWER(S) (DO NOT REPEAT THESE!):\n${wrongAnswers.map((w) => `- "${w}" -> DEFINITELY INCORRECT!`).join("\n")}\nYou MUST choose a DIFFERENT answer or combination from the Options list.\n`
+    : "";
+  const auditRule = auditContext && auditContext.prevAnswer
+    ? `\nSECOND-OPINION AUDIT: A prior attempt on this quiz scored ${auditContext.quizScore}% (meaning some questions were CORRECT and at least one was WRONG). Earlier answer for this question: "${auditContext.prevAnswer}".\nCarefully verify from official Cisco CCNA specs: KEEP "${auditContext.prevAnswer}" if it is 100% technically correct; FIX it ONLY if there is an actual technical mistake or wrong/missing option!\n`
     : "";
   const visionNote = hasImages
     ? `\nVISUAL EXHIBIT ATTACHED: Carefully inspect the attached screenshot/topology diagram(s) — read all device names, VLANs, ports, IP addresses, MAC tables, and connections BEFORE answering.\n`
     : "";
-  return `You are a certified Cisco CCNA / Networking Academy expert in ${subject}. Verify every technical detail carefully (e.g. DHCPv4 DORA & T1/T2 lease renewal, DHCPv6/SLAAC, STP/RSTP [RSTP Discarding = Disabled+Blocking+Listening], VLANs/trunks, EtherChannel, HSRP/FHRP, subnetting, CLI syntax).${visionNote}${countRule}${wrongRule}
+  return `You are a certified Cisco CCNA / Networking Academy expert in ${subject}. Verify every technical detail from official Cisco CCNA curriculum before picking an answer (e.g., RSTP has 3 states: Discarding, Learning, Forwarding — Discarding merges Disabled+Blocking+Listening, NOT Learning; DHCPv4 DORA & T1=50%/T2=87.5%; SLAAC/DHCPv6 M&O flags; EtherChannel LACP/PAgP; HSRP default priority=100; PortFast/BPDU Guard).${visionNote}${countRule}${wrongRule}${auditRule}
 Question:
 ${question}
 
@@ -196,16 +206,16 @@ Options / Available items:
 ${answers.map((a, i) => `${i + 1}. ${a}`).join("\n")}
 
 INSTRUCTIONS:
-1. Write a short 1-sentence technical check in "reason" (max 15 words).
+1. Write a concise technical verification in "reason" (max 30 words), checking each option carefully.
 2. Confirm question type in "type" (hint: "${inferredType}"; valid: "MCQ_SINGLE", "MCQ_MULTIPLE", "OBJECT_MATCHING", "FILL_IN_BLANK").
-3. Put the exact final answer in "answer" using EXACT text copied from the Options list:
+3. Put the exact final answer in "answer" using EXACT text copied verbatim from the Options list:
    - MCQ_SINGLE: exact option text of the single best answer.
    - MCQ_MULTIPLE: ALL ${reqCount ? reqCount + " " : ""}correct options separated by ' /// '.
    - OBJECT_MATCHING: 'A: <exact text> /// B: <exact text>'.
    - FILL_IN_BLANK: exact text to type.
 
 Output ONLY valid JSON:
-{"reason":"max 15 words","type":"${inferredType}","answer":"exact answer string"}`;
+{"reason":"max 30 words","type":"${inferredType}","answer":"exact answer string"}`;
 }
 
 function buildBatchPrompt(questionsWithAnswers, hasImages = false) {
@@ -216,12 +226,15 @@ function buildBatchPrompt(questionsWithAnswers, hasImages = false) {
       const typeHint = isMatching ? "OBJECT_MATCHING" : (reqCount ? "MCQ_MULTIPLE" : (q.questionType || "MCQ_SINGLE"));
       const countHint = reqCount ? ` [SELECT EXACTLY ${reqCount} OPTIONS]` : "";
       const wrongHint = Array.isArray(q.wrongAnswers) && q.wrongAnswers.length > 0
-        ? `\nCRITICAL — ALREADY MARKED INCORRECT (DO NOT REPEAT! Pick a DIFFERENT answer/combination):\n${q.wrongAnswers.map((w) => `  X "${w}"`).join("\n")}`
+        ? `\nPROVEN INCORRECT (DO NOT REPEAT! Pick a DIFFERENT answer/combination):\n${q.wrongAnswers.map((w) => `  X "${w}"`).join("\n")}`
+        : "";
+      const auditHint = q.auditContext && q.auditContext.prevAnswer
+        ? `\nSECOND-OPINION AUDIT (previous quiz score was ${q.auditContext.quizScore}% — some answers were right, at least one was wrong). Earlier answer: "${q.auditContext.prevAnswer}". Re-verify carefully from official Cisco CCNA specs: KEEP it if 100% accurate; FIX it ONLY if technically wrong!`
         : "";
       return `[QUESTION ${idx + 1}] (DOM-DETECTED TYPE: ${typeHint}${countHint})
 ${q.question}
 Options / Items:
-${q.answers.map((a, i) => `${i + 1}. ${a}`).join("\n")}${wrongHint}`;
+${q.answers.map((a, i) => `${i + 1}. ${a}`).join("\n")}${wrongHint}${auditHint}`;
     })
     .join("\n\n");
 
@@ -229,16 +242,16 @@ ${q.answers.map((a, i) => `${i + 1}. ${a}`).join("\n")}${wrongHint}`;
   const visionNote = hasImages
     ? `\nVISUAL EXHIBIT ATTACHED: Carefully inspect the attached screenshot/topology diagram(s) BEFORE answering.\n`
     : "";
-  return `You are a certified Cisco CCNA / Networking Academy expert in ${subject}. Verify every technical detail carefully (DHCPv4 DORA & T1/T2 renewal, DHCPv6/SLAAC, STP/RSTP [RSTP Discarding = Disabled+Blocking+Listening], VLANs/trunks, EtherChannel, HSRP/FHRP, subnetting, CLI syntax).${visionNote}
+  return `You are a certified Cisco CCNA / Networking Academy expert in ${subject}. Verify every technical detail from official Cisco CCNA curriculum before answering (RSTP states = Discarding, Learning, Forwarding, where Discarding merges Disabled+Blocking+Listening, NOT Learning; DHCPv4 DORA & T1=50%/T2=87.5%; DHCPv6/SLAAC M&O flags; EtherChannel LACP/PAgP; HSRP default priority=100; PortFast/BPDU Guard; subnetting; CLI syntax).${visionNote}
 ${formattedQuestions}
 
 CRITICAL INSTRUCTIONS:
-- Write a concise 1-sentence technical check in "reason" (max 15 words) BEFORE "answer" for accuracy.
-- Honor "DOM-DETECTED TYPE", "[SELECT EXACTLY N OPTIONS]", and NEVER repeat any answer marked INCORRECT above!
+- Write a careful technical verification in "reason" (max 30 words) BEFORE "answer" — verify every option against official Cisco CCNA facts.
+- Honor "DOM-DETECTED TYPE", "[SELECT EXACTLY N OPTIONS]", never repeat PROVEN INCORRECT answers, and during SECOND-OPINION AUDIT keep accurate answers while fixing any mistake.
 - Copy option text VERBATIM from the Options list (do not paraphrase).
 - MCQ_SINGLE: exact option text. MCQ_MULTIPLE: ALL correct options separated by ' /// '. OBJECT_MATCHING: 'A: <exact text> /// B: <exact text>'.
 - Return ONLY valid JSON with ${questionsWithAnswers.length} item(s) in order:
-{"results":[{"reason":"max 15 words","type":"MCQ_SINGLE","answer":"exact option text"}]}`;
+{"results":[{"reason":"max 30 words","type":"MCQ_SINGLE","answer":"exact option text"}]}`;
 }
 
 // Robust JSON Extractor & Sanitizer
@@ -327,13 +340,19 @@ async function callGeminiApi(prompt, apiKey, modelName, useJsonMode = false, ima
 }
 
 async function callGroqApi(prompt, apiKey, modelName, useJsonMode = false) {
-  const model = modelName || "llama-3.3-70b-versatile";
+  const model = modelName || "openai/gpt-oss-120b";
   const url = "https://api.groq.com/openai/v1/chat/completions";
 
   const payload = {
     model: model,
-    messages: [{ role: "user", content: prompt }],
-    temperature: 0.1,
+    messages: [
+      {
+        role: "system",
+        content: "You are a Cisco Certified CCNA instructor and exam grader. Always double-check technical facts carefully before selecting options and return strictly valid JSON.",
+      },
+      { role: "user", content: prompt },
+    ],
+    temperature: 0.0,
   };
 
   if (useJsonMode) {
@@ -597,7 +616,46 @@ async function tryBackupProviders(cfg, primaryProvider, prompt, useJsonMode, ima
   return null;
 }
 
-async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = false, retries = 3, images = []) {
+async function trySecondOpinionModel(cfg, primaryProvider, primaryModel, prompt, useJsonMode, images) {
+  const now = Date.now();
+  // Prefer a DIFFERENT model family on retake so blind spots of the first model get caught immediately!
+  const candidates = [];
+  if (cfg.groqApiKey) {
+    if (primaryProvider !== "groq" || primaryModel !== "qwen/qwen3.8-27b") {
+      candidates.push({ p: "groq", key: cfg.groqApiKey, m: "qwen/qwen3.8-27b" });
+    }
+    if (primaryProvider !== "groq" || primaryModel !== "openai/gpt-oss-120b") {
+      candidates.push({ p: "groq", key: cfg.groqApiKey, m: "openai/gpt-oss-120b" });
+    }
+  }
+  if (cfg.geminiApiKey && primaryProvider !== "gemini") {
+    candidates.push({ p: "gemini", key: cfg.geminiApiKey, m: sanitizeModelName(cfg.geminiModel, "gemini-3.5-flash-lite") });
+  }
+  if (cfg.openrouterApiKey && primaryProvider !== "openrouter") {
+    candidates.push({ p: "openrouter", key: cfg.openrouterApiKey, m: sanitizeModelName(cfg.openrouterModel, "google/gemini-2.5-flash") });
+  }
+
+  for (const cand of candidates) {
+    if ((quotaCooldownMap.get(`${cand.p}:${cand.m}`) || 0) > now) continue;
+    try {
+      logDebug("SECOND-OPINION", `Retake verification using ${cand.p}/${cand.m}`);
+      switch (cand.p) {
+        case "groq": return await callGroqApi(prompt, cand.key, cand.m, useJsonMode);
+        case "gemini": return await callGeminiApi(prompt, cand.key, cand.m, useJsonMode, images);
+        case "openrouter": return await callOpenRouterApi(prompt, cand.key, cand.m, useJsonMode, images);
+      }
+    } catch (err) {
+      const msg = (err && err.message) || "";
+      if (msg.includes("429") || msg.includes("404") || msg.includes("503") || msg.includes("504")) {
+        quotaCooldownMap.set(`${cand.p}:${cand.m}`, Date.now() + 3 * 60 * 1000);
+      }
+      logDebug("SECOND-OPINION-ERR", `${cand.p}/${cand.m}: ${msg.slice(0, 90)}`);
+    }
+  }
+  return null;
+}
+
+async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = false, retries = 3, images = [], preferSecondOpinion = false) {
   const cfg = await getProviderConfig();
   const apiKey = overrideApiKey || cfg.apiKey;
   const provider = cfg.provider;
@@ -605,6 +663,12 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
 
   if (!apiKey) {
     throw new Error(`API Key for ${provider} is missing. Please set it in extension popup.`);
+  }
+
+  // On retake after a partial score (e.g. 67%), try a DIFFERENT model family first for genuine second-opinion verification!
+  if (preferSecondOpinion && (!Array.isArray(images) || images.length === 0)) {
+    const secondOp = await trySecondOpinionModel(cfg, provider, model, prompt, useJsonMode, images);
+    if (secondOp !== null) return secondOp;
   }
 
   // Build Gemini fallback chain, putting non-cooled-down models FIRST
@@ -737,35 +801,6 @@ async function callOpenRouterDecisionsApi(state, questionsDict, apiKey, modelNam
     },
     body: JSON.stringify(payload),
   });
-
-  // Many OpenRouter :free models reject response_format: json_object (400) OR reject image_url on text-only models (404/400)
-  if (!response.ok && (response.status === 400 || response.status === 404)) {
-    const firstErr = await response.text();
-    const isImageUnsupported = /image\s*input|image\s*support|vision|multimodal/i.test(firstErr);
-    let retried = false;
-    if (isImageUnsupported && Array.isArray(payload.messages[0].content)) {
-      payload.messages = [{ role: "user", content: prompt }];
-      retried = true;
-    }
-    if (response.status === 400 && payload.response_format) {
-      delete payload.response_format;
-      retried = true;
-    }
-    if (retried) {
-      response = await extensionFetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-          "HTTP-Referer": "https://netacad.com",
-          "X-Title": "NetAcad AutoAnswer",
-        },
-        body: JSON.stringify(payload),
-      });
-    } else {
-      throw new Error(`OpenRouter API error (${response.status}): ${firstErr}`);
-    }
-  }
 
   if (!response.ok) {
     const errorText = await response.text();
@@ -1081,7 +1116,8 @@ async function getAiAnswersForBatch(questionsWithAnswers, overrideApiKey = null)
     }
 
     const prompt = buildBatchPrompt(questionsWithAnswers, hasImages);
-    const rawResponseText = await queryAiProvider(prompt, overrideApiKey, true, 2, batchImages);
+    const preferSecondOpinion = (questionsWithAnswers || []).some((q) => !!(q && q.auditContext));
+    const rawResponseText = await queryAiProvider(prompt, overrideApiKey, true, 2, batchImages, preferSecondOpinion);
 
     const parsed = safeParseJsonResponse(rawResponseText);
     let items = [];
