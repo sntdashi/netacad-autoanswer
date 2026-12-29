@@ -33,6 +33,19 @@ let scrollerTotalSections = 0;    // total sections discovered from ToC
 let netacadLivePhase = "";        // live human-readable status for floating HUD
 const apiAnswerCache = new LruCache(50);
 
+function bumpSessionStat(field, delta = 1) {
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.get(["copilotStats"], (res) => {
+        if (chrome.runtime && chrome.runtime.lastError) return;
+        const stats = (res && res.copilotStats) || { solved: 0, sections: 0 };
+        stats[field] = (stats[field] || 0) + delta;
+        chrome.storage.local.set({ copilotStats: stats });
+      });
+    }
+  } catch (_) {}
+}
+
 function setLivePhase(text) {
   netacadLivePhase = text || "";
 }
@@ -393,6 +406,7 @@ ${m.options.map((o) => `  - ${o.text}`).join("\n")}`;
     } else {
       const answers = batchApiResponse.answers;
       apiAnswerCache.set(fingerprint, answers);
+      bumpSessionStat("solved", allQuestionsData.length);
       const logFn = resolveFn("logDebug");
       for (let i = 0; i < allQuestionsData.length; i++) {
         const answer = answers[i] || "Error: No answer for this question in batch response.";
@@ -857,20 +871,20 @@ async function runCourseScrollerLoop() {
           setLivePhase("SAVING QUIZ SCORE...");
           await waitMsScroller(1800);
 
-          // If the quiz scored below passing ("You have not passed"), auto-click Reset ONCE & retake with fresh AI call!
-          if (detectFailedFn && detectFailedFn() && clickResetFn) {
-            const retryKey = `retried:${window.location.href}`;
-            if (!visitedTopics.includes(retryKey)) {
-              visitedTopics.push(retryKey);
-              apiAnswerCache.clear();
-              if (clickResetFn()) {
-                setLivePhase("RETAKING QUIZ...");
-                console.log("NetAcad Course Scroller: Quiz not passed — auto-resetting and retaking once!");
-                await waitMsScroller(1500);
-                await runAutonomousLoop();
-                if (!isCourseScrollerRunning) break;
-                await waitMsScroller(1800);
-              }
+          // If the quiz scored below passing ("You have not passed"), auto-click Reset up to 2x & retake fresh!
+          for (let retakeNum = 1; retakeNum <= 2; retakeNum++) {
+            if (!(detectFailedFn && detectFailedFn() && clickResetFn)) break;
+            const retryKey = `retried:${retakeNum}:${window.location.href}`;
+            if (visitedTopics.includes(retryKey)) break;
+            visitedTopics.push(retryKey);
+            apiAnswerCache.clear();
+            if (clickResetFn()) {
+              setLivePhase(`RETAKING QUIZ (${retakeNum}/2)...`);
+              console.log(`NetAcad Course Scroller: Quiz not passed — auto-resetting and retaking (${retakeNum}/2)!`);
+              await waitMsScroller(1500);
+              await runAutonomousLoop();
+              if (!isCourseScrollerRunning) break;
+              await waitMsScroller(1800);
             }
           }
         } else if (!isAlreadyQuizResult) {
@@ -972,6 +986,7 @@ async function runCourseScrollerLoop() {
         }
 
         // Wait for the newly clicked section's DOM to actually load & change (up to 7s, respects pause/stop)
+        bumpSessionStat("sections", 1);
         await waitForSectionContentReady(pageFingerprintBeforeNav, 7000);
         iterations++;
       } catch (sectionErr) {

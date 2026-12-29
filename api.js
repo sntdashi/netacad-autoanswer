@@ -127,6 +127,12 @@ function getProviderConfig() {
           model: sanitizedModel,
           geminiApiKey: res.geminiApiKey || "",
           geminiModel: sanitizedGeminiModel,
+          groqApiKey: res.groqApiKey || "",
+          groqModel: res.groqModel || defaults.groq,
+          openaiApiKey: res.openaiApiKey || "",
+          openaiModel: res.openaiModel || defaults.openai,
+          anthropicApiKey: res.anthropicApiKey || "",
+          anthropicModel: res.anthropicModel || defaults.anthropic,
           openrouterApiKey: res.openrouterApiKey || (provider === "openrouter" ? res[keyField] : ""),
           openrouterModel: sanitizeModelName(res.openrouterModel, defaults.openrouter),
           mercuryApiKey: res.mercuryApiKey || "",
@@ -618,10 +624,35 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
         await new Promise((r) => setTimeout(r, waitMs));
       } else {
         logDebug("API-ERR", `${provider}/${activeModel} FAILED: ${errMsg.slice(0, 140)}`);
+
+        // Cross-Provider Auto-Failover: if primary provider is out of quota/down, seamlessly try another configured provider!
+        const backupCandidates = [
+          { p: "groq", key: cfg.groqApiKey, m: cfg.groqModel || "openai/gpt-oss-120b" },
+          { p: "gemini", key: cfg.geminiApiKey, m: "gemini-3.5-flash-lite" },
+          { p: "openrouter", key: cfg.openrouterApiKey, m: cfg.openrouterModel || "google/gemini-2.5-flash" },
+          { p: "openai", key: cfg.openaiApiKey, m: cfg.openaiModel || "gpt-4o-mini" },
+          { p: "anthropic", key: cfg.anthropicApiKey, m: cfg.anthropicModel || "claude-3-5-haiku-latest" },
+        ].filter((b) => b.p !== provider && b.key && (quotaCooldownMap.get(`${b.p}:${b.m}`) || 0) <= Date.now());
+
+        for (const backup of backupCandidates) {
+          try {
+            logDebug("FAILOVER", `${provider} failed -> trying backup ${backup.p}/${backup.m}`);
+            switch (backup.p) {
+              case "groq": return await callGroqApi(prompt, backup.key, backup.m, useJsonMode);
+              case "openai": return await callOpenAiApi(prompt, backup.key, backup.m, useJsonMode, images);
+              case "anthropic": return await callAnthropicApi(prompt, backup.key, backup.m, useJsonMode, images);
+              case "openrouter": return await callOpenRouterApi(prompt, backup.key, backup.m, useJsonMode, images);
+              case "gemini": return await callGeminiApi(prompt, backup.key, backup.m, useJsonMode, images);
+            }
+          } catch (backupErr) {
+            logDebug("FAILOVER-ERR", `${backup.p}/${backup.m} failed: ${(backupErr && backupErr.message || "").slice(0, 100)}`);
+          }
+        }
+
         if (isRateLimit) {
           const waitMs = parseRateLimitDelayMs(errMsg);
           const waitSec = Math.round(waitMs / 1000);
-          throw new Error(`Rate limit exceeded for ${provider} (${activeModel}). Please wait ~${waitSec}s or switch to Gemini 3.5 Flash Lite in extension popup.`);
+          throw new Error(`Rate limit exceeded for ${provider} (${activeModel}). Please wait ~${waitSec}s or switch provider in extension popup.`);
         }
         throw err;
       }

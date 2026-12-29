@@ -405,6 +405,12 @@
     <button id="stopBtn" class="btn btn-red" type="button">⏹ Stop</button>
   </div>
 
+  <div id="statsBar" style="display:flex;justify-content:space-between;background:#1e293b;border:1px solid #334155;border-radius:8px;padding:6px 10px;margin:6px 0 8px;font-size:11px;color:#cbd5e1;">
+    <span>✅ Solved: <strong id="statSolved" style="color:#6ee7b7;">0</strong></span>
+    <span>📚 Sections: <strong id="statSections" style="color:#93c5fd;">0</strong></span>
+    <button id="resetStatsBtn" class="link-btn" type="button" style="font-size:10.5px;">Reset</button>
+  </div>
+
   <div id="status" class="status-msg"></div>
 
   <details id="settingsDrawer" class="settings">
@@ -471,7 +477,10 @@
   </details>
 
   <div class="footer">
-    <button id="copyLogBtn" class="link-btn" type="button" title="Copy last 80 debug events">📋 Copy Debug Log</button>
+    <div class="footer-links">
+      <button id="copyLogBtn" class="link-btn" type="button" title="Copy last 80 debug events">📋 Copy Log</button>
+      <button id="clearLogBtn" class="link-btn" type="button" title="Clear debug log">🗑 Clear</button>
+    </div>
     <div class="footer-links">
       <button id="exportMdBtn" class="link-btn" type="button">Export MD</button>
       <button id="exportJsonBtn" class="link-btn" type="button">Export JSON</button>

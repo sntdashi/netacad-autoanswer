@@ -216,7 +216,7 @@ document.addEventListener("DOMContentLoaded", () => {
         };
         models = (data.data || [])
           .map((m) => m.id)
-          .filter((id) => !/(whisper|tts|guard|allam)/i.test(id))
+          .filter((id) => !/(whisper|tts|guard|allam|orpheus)/i.test(id))
           .sort((a, b) => scoreGroq(b) - scoreGroq(a) || a.localeCompare(b))
           .map((id) => ({ value: id, label: id }));
       } else if (provider === "anthropic") {
@@ -432,8 +432,32 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  function refreshStats() {
+    chrome.storage.local.get(["copilotStats"], (res) => {
+      const stats = (res && res.copilotStats) || { solved: 0, sections: 0 };
+      const sEl = document.getElementById("statSolved");
+      const secEl = document.getElementById("statSections");
+      if (sEl) sEl.textContent = String(stats.solved || 0);
+      if (secEl) secEl.textContent = String(stats.sections || 0);
+    });
+  }
+
+  refreshStats();
   pollTabStatus();
-  setInterval(pollTabStatus, 1000);
+  setInterval(() => {
+    pollTabStatus();
+    refreshStats();
+  }, 1000);
+
+  const resetStatsBtn = document.getElementById("resetStatsBtn");
+  if (resetStatsBtn) {
+    resetStatsBtn.addEventListener("click", () => {
+      chrome.storage.local.set({ copilotStats: { solved: 0, sections: 0 } }, () => {
+        refreshStats();
+        setStatus("Stats di-reset.", "#94a3b8", 2000);
+      });
+    });
+  }
 
   // Save settings
   saveBtn.addEventListener("click", () => {
@@ -542,6 +566,15 @@ document.addEventListener("DOMContentLoaded", () => {
         }).catch(() => {
           setStatus("Gagal copy ke clipboard.", "#fca5a5");
         });
+      });
+    });
+  }
+
+  const clearLogBtn = document.getElementById("clearLogBtn");
+  if (clearLogBtn) {
+    clearLogBtn.addEventListener("click", () => {
+      chrome.storage.local.set({ copilotDebugLogs: [] }, () => {
+        setStatus("Debug log dibersihkan.", "#94a3b8", 2000);
       });
     });
   }
