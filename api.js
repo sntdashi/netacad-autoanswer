@@ -240,7 +240,6 @@ async function callGeminiApi(prompt, apiKey, modelName, useJsonMode = false, ima
     contents: [{ parts }],
     generationConfig: {
       temperature: 0.0,
-      maxOutputTokens: 300,
       ...(useJsonMode ? { responseMimeType: "application/json" } : {}),
     },
   };
