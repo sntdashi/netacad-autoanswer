@@ -109,6 +109,36 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 
+  // Proxy binary image fetch as base64 data for multimodal AI (bypasses canvas CORS taint)
+  if (request && request.action === "proxyFetchImageBase64") {
+    const { url } = request;
+    if (!url || typeof url !== "string") {
+      sendResponse({ ok: false, error: "Missing URL" });
+      return false;
+    }
+    fetch(url)
+      .then(async (res) => {
+        if (!res.ok) {
+          sendResponse({ ok: false, status: res.status });
+          return;
+        }
+        const mimeType = res.headers.get("content-type") || "image/png";
+        const buf = await res.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = "";
+        const chunkSize = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunkSize) {
+          binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+        }
+        const data = btoa(binary);
+        sendResponse({ ok: true, mimeType: mimeType.split(";")[0].trim(), data });
+      })
+      .catch((err) => {
+        sendResponse({ ok: false, error: err ? err.message : String(err) });
+      });
+    return true;
+  }
+
   // Proxy AI API fetch requests from content scripts to bypass page CSP/CORS restrictions
   if (request && request.action === "proxyFetch") {
     const { url, method = "POST", headers = {}, body } = request;

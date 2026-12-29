@@ -305,10 +305,13 @@ ${m.options.map((o) => `  - ${o.text}`).join("\n")}`;
       await processSingleQuestionFn(qd.mcqViewElement, qd.originalIndex, apiKey, "BATCH_PROCESSING_STARTED");
     }
 
-    const questionsForPrompt = allQuestionsData.map((q) => ({
+    const extractImgFn = resolveFn("extractQuestionImagesAsBase64");
+    const pageImages = extractImgFn ? await extractImgFn(allQuestionsData[0]?.mcqViewElement) : [];
+    const questionsForPrompt = allQuestionsData.map((q, idx) => ({
       question: q.question,
       answers: q.answers,
       questionType: q.questionType || "MCQ_SINGLE",
+      images: idx === 0 ? pageImages : [],
     }));
     const batchApiResponse = getAiAnswersForBatchFn
       ? await getAiAnswersForBatchFn(questionsForPrompt, apiKey)
@@ -521,11 +524,33 @@ async function runAutonomousLoop() {
 // ─────────────────────────────────────────────
 // FUNCTION 3: EFFICIENT COURSE SCROLLER LOOP
 // ─────────────────────────────────────────────
-// Wait until NetAcad's Adapt page content has fully loaded, spinners are gone, images loaded, AND DOM has stabilized (quiescence)
-async function waitForSectionContentReady(previousFingerprint = "", timeoutMs = 10000) {
-  const step = 300;
+// Helper: extract real text fingerprint piercing nested Shadow DOM roots
+function getCurrentPageContentFingerprint() {
+  try {
+    const appRoot = document.querySelector("app-root");
+    const pageView = appRoot?.shadowRoot?.querySelector("page-view");
+    if (!pageView) return "";
+    const getRootsFn = resolveFn("getShadowRoots");
+    const roots = [pageView.shadowRoot, ...(getRootsFn ? getRootsFn(pageView) : [])].filter(Boolean);
+    let combined = "";
+    for (const r of roots) {
+      const t = (r.textContent || "").replace(/\s+/g, " ").trim();
+      if (t) {
+        combined += " " + t;
+        if (combined.length > 200) break;
+      }
+    }
+    return combined.trim().slice(0, 140);
+  } catch (_) {}
+  return "";
+}
+
+// Wait until NetAcad's Adapt page content (including nested Shadow DOM) has loaded & stabilized
+// Note: NEVER blocks on offscreen <img loading="lazy"> elements!
+async function waitForSectionContentReady(previousFingerprint = "", timeoutMs = 5000) {
+  const step = 250;
   let elapsed = 0;
-  let lastDomSignature = "";
+  let lastSig = "";
   let stableMs = 0;
 
   while (elapsed < timeoutMs) {
@@ -536,49 +561,32 @@ async function waitForSectionContentReady(previousFingerprint = "", timeoutMs = 
     if (!isCourseScrollerRunning) return false;
 
     try {
-      const docReady = document.readyState === "complete";
       const appRoot = document.querySelector("app-root");
       const pageView = appRoot?.shadowRoot?.querySelector("page-view");
       const spinner =
-        document.querySelector(".loading, .spinner, mat-spinner, mat-progress-spinner, [class*='loading-overlay'], [class*='skeleton']") ||
-        appRoot?.shadowRoot?.querySelector(".loading, .spinner, mat-spinner, [class*='loading']") ||
-        pageView?.shadowRoot?.querySelector(".loading, .spinner, mat-spinner, [class*='loading']");
+        document.querySelector(".loading, .spinner, mat-spinner, mat-progress-spinner, [class*='loading-overlay']") ||
+        appRoot?.shadowRoot?.querySelector(".loading, .spinner, mat-spinner");
       const isSpinning = !!(spinner && spinner.offsetParent !== null);
 
-      if (docReady && pageView?.shadowRoot && !isSpinning) {
+      if (pageView?.shadowRoot && !isSpinning) {
         const articles = pageView.shadowRoot.querySelectorAll("article-view");
         if (articles.length > 0) {
-          const textLen = (pageView.shadowRoot.textContent || "").trim().length;
-          const currentSnippet = (pageView.shadowRoot.textContent || "").trim().slice(0, 120);
-
-          // Count total block-views and check if all visible images have finished loading
           let blockCount = 0;
-          let pendingImages = 0;
           articles.forEach((av) => {
-            if (av.shadowRoot) {
-              const bvs = av.shadowRoot.querySelectorAll("block-view");
-              blockCount += bvs.length;
-              av.shadowRoot.querySelectorAll("img").forEach((img) => {
-                if (!img.complete) pendingImages++;
-              });
-            }
+            if (av.shadowRoot) blockCount += av.shadowRoot.querySelectorAll("block-view").length;
           });
+          const fp = getCurrentPageContentFingerprint();
+          const contentChanged = !previousFingerprint || fp !== previousFingerprint;
 
-          const contentChanged = !previousFingerprint || currentSnippet !== previousFingerprint;
-          if (textLen > 20 && blockCount > 0 && pendingImages === 0 && contentChanged) {
-            const sig = `${textLen}:${blockCount}:${currentSnippet.slice(0, 40)}`;
-            if (sig === lastDomSignature) {
+          if (fp.length > 10 && blockCount > 0 && contentChanged) {
+            const sig = `${blockCount}:${fp.slice(0, 60)}`;
+            if (sig === lastSig) {
               stableMs += step;
-              // Require DOM to stay completely stable for 900ms before acting!
-              if (stableMs >= 900) {
-                return true;
-              }
+              if (stableMs >= 500) return true;
             } else {
-              lastDomSignature = sig;
+              lastSig = sig;
               stableMs = 0;
             }
-          } else {
-            stableMs = 0;
           }
         }
       }
@@ -589,17 +597,6 @@ async function waitForSectionContentReady(previousFingerprint = "", timeoutMs = 
   }
 
   return false;
-}
-
-function getCurrentPageContentFingerprint() {
-  try {
-    const appRoot = document.querySelector("app-root");
-    const pageView = appRoot?.shadowRoot?.querySelector("page-view");
-    if (pageView?.shadowRoot) {
-      return (pageView.shadowRoot.textContent || "").trim().slice(0, 120);
-    }
-  } catch (_) {}
-  return "";
 }
 
 async function runCourseScrollerLoop() {

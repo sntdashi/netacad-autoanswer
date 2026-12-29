@@ -221,12 +221,21 @@ function safeParseJsonResponse(rawText) {
 
 // --- Provider Implementations with Structured Output (JSON mode) ---
 
-async function callGeminiApi(prompt, apiKey, modelName, useJsonMode = false) {
+async function callGeminiApi(prompt, apiKey, modelName, useJsonMode = false, images = []) {
   const model = sanitizeModelName(modelName, "gemini-3.5-flash-lite");
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
+  const parts = [{ text: prompt }];
+  if (Array.isArray(images) && images.length > 0) {
+    images.slice(0, 3).forEach((img) => {
+      if (img && img.data && img.mimeType) {
+        parts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
+      }
+    });
+  }
+
   const payload = {
-    contents: [{ parts: [{ text: prompt }] }],
+    contents: [{ parts }],
   };
 
   if (useJsonMode) {
@@ -284,14 +293,24 @@ async function callGroqApi(prompt, apiKey, modelName, useJsonMode = false) {
   return text.trim();
 }
 
-async function callOpenAiApi(prompt, apiKey, modelName, useJsonMode = false) {
+async function callOpenAiApi(prompt, apiKey, modelName, useJsonMode = false, images = []) {
   const model = sanitizeModelName(modelName, "gpt-4o-mini");
   const url = "https://api.openai.com/v1/chat/completions";
 
   const isReasoningModel = /^o[134](?:-|$)/i.test(model);
+  let userContent = prompt;
+  if (Array.isArray(images) && images.length > 0) {
+    userContent = [
+      { type: "text", text: prompt },
+      ...images.slice(0, 3).filter((i) => i && i.data).map((img) => ({
+        type: "image_url",
+        image_url: { url: `data:${img.mimeType || "image/jpeg"};base64,${img.data}` },
+      })),
+    ];
+  }
   const payload = {
     model: model,
-    messages: [{ role: "user", content: prompt }],
+    messages: [{ role: "user", content: userContent }],
   };
 
   if (!isReasoningModel) {
@@ -322,9 +341,20 @@ async function callOpenAiApi(prompt, apiKey, modelName, useJsonMode = false) {
   return text.trim();
 }
 
-async function callAnthropicApi(prompt, apiKey, modelName, useJsonMode = false) {
+async function callAnthropicApi(prompt, apiKey, modelName, useJsonMode = false, images = []) {
   const model = sanitizeModelName(modelName, "claude-3-5-haiku-latest");
   const url = "https://api.anthropic.com/v1/messages";
+
+  let userContent = prompt;
+  if (Array.isArray(images) && images.length > 0) {
+    userContent = [
+      ...images.slice(0, 3).filter((i) => i && i.data).map((img) => ({
+        type: "image",
+        source: { type: "base64", media_type: img.mimeType || "image/jpeg", data: img.data },
+      })),
+      { type: "text", text: prompt },
+    ];
+  }
 
   const response = await extensionFetch(url, {
     method: "POST",
@@ -337,7 +367,7 @@ async function callAnthropicApi(prompt, apiKey, modelName, useJsonMode = false) 
     body: JSON.stringify({
       model: model,
       max_tokens: 4096,
-      messages: [{ role: "user", content: prompt }],
+      messages: [{ role: "user", content: userContent }],
     }),
   });
 
@@ -352,13 +382,24 @@ async function callAnthropicApi(prompt, apiKey, modelName, useJsonMode = false) 
   return text.trim();
 }
 
-async function callOpenRouterApi(prompt, apiKey, modelName, useJsonMode = false) {
+async function callOpenRouterApi(prompt, apiKey, modelName, useJsonMode = false, images = []) {
   const model = modelName || "google/gemini-2.5-flash";
   const url = "https://openrouter.ai/api/v1/chat/completions";
 
+  let userContent = prompt;
+  if (Array.isArray(images) && images.length > 0) {
+    userContent = [
+      { type: "text", text: prompt },
+      ...images.slice(0, 3).filter((i) => i && i.data).map((img) => ({
+        type: "image_url",
+        image_url: { url: `data:${img.mimeType || "image/jpeg"};base64,${img.data}` },
+      })),
+    ];
+  }
+
   const payload = {
     model: model,
-    messages: [{ role: "user", content: prompt }],
+    messages: [{ role: "user", content: userContent }],
     temperature: 0.1,
   };
 
@@ -400,7 +441,7 @@ function parseRateLimitDelayMs(errorMsg) {
   return 6000;
 }
 
-async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = false, retries = 2) {
+async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = false, retries = 2, images = []) {
   const cfg = await getProviderConfig();
   const apiKey = overrideApiKey || cfg.apiKey;
   const provider = cfg.provider;
@@ -416,14 +457,14 @@ async function queryAiProvider(prompt, overrideApiKey = null, useJsonMode = fals
         case "groq":
           return await callGroqApi(prompt, apiKey, model, useJsonMode);
         case "openai":
-          return await callOpenAiApi(prompt, apiKey, model, useJsonMode);
+          return await callOpenAiApi(prompt, apiKey, model, useJsonMode, images);
         case "anthropic":
-          return await callAnthropicApi(prompt, apiKey, model, useJsonMode);
+          return await callAnthropicApi(prompt, apiKey, model, useJsonMode, images);
         case "openrouter":
-          return await callOpenRouterApi(prompt, apiKey, model, useJsonMode);
+          return await callOpenRouterApi(prompt, apiKey, model, useJsonMode, images);
         case "gemini":
         default:
-          return await callGeminiApi(prompt, apiKey, model, useJsonMode);
+          return await callGeminiApi(prompt, apiKey, model, useJsonMode, images);
       }
     } catch (err) {
       const errMsg = err ? err.message || "" : "";
@@ -606,10 +647,12 @@ async function answerWithGeminiFallback(question, answers, questionType = "MCQ_S
   throw new Error("Fallback failed: No Gemini, OpenRouter, or primary provider API key is configured.");
 }
 
-async function getAiAnswer(questionText, answerTexts, overrideApiKey = null, questionType = null) {
+async function getAiAnswer(questionText, answerTexts, overrideApiKey = null, questionType = null, images = []) {
   try {
     const cfg = await getProviderConfig();
-    const isMcqSingle = (questionType === "MCQ_SINGLE" || !questionType) &&
+    const hasImages = Array.isArray(images) && images.length > 0;
+    const isMcqSingle = !hasImages &&
+                        (questionType === "MCQ_SINGLE" || !questionType) &&
                         answerTexts && answerTexts.length >= 2 &&
                         !questionText.toLowerCase().includes("matching question") &&
                         !questionText.toLowerCase().includes("order");
@@ -666,7 +709,7 @@ async function getAiAnswer(questionText, answerTexts, overrideApiKey = null, que
     }
 
     const prompt = buildSinglePrompt(questionText, answerTexts, questionType);
-    const rawResponse = await queryAiProvider(prompt, overrideApiKey, true);
+    const rawResponse = await queryAiProvider(prompt, overrideApiKey, true, 2, images);
 
     try {
       const parsed = safeParseJsonResponse(rawResponse);
@@ -694,8 +737,19 @@ async function getAiAnswer(questionText, answerTexts, overrideApiKey = null, que
 async function getAiAnswersForBatch(questionsWithAnswers, overrideApiKey = null) {
   try {
     const cfg = await getProviderConfig();
-    const isDecisionConfigured = (cfg.provider === "openrouter" && (cfg.model || "").includes("decide")) ||
-                                 cfg.useDecisionModelForMcq === true;
+    const batchImages = [];
+    (questionsWithAnswers || []).forEach((q) => {
+      if (Array.isArray(q.images)) {
+        q.images.forEach((img) => {
+          if (img && img.data && batchImages.length < 3) batchImages.push(img);
+        });
+      }
+    });
+    const hasImages = batchImages.length > 0;
+    const isDecisionConfigured = !hasImages && (
+      (cfg.provider === "openrouter" && (cfg.model || "").includes("decide")) ||
+      cfg.useDecisionModelForMcq === true
+    );
     const orApiKey = overrideApiKey || cfg.mercuryApiKey || cfg.openrouterApiKey || (cfg.provider === "openrouter" ? cfg.apiKey : "");
 
     if (isDecisionConfigured && orApiKey) {
@@ -786,7 +840,7 @@ async function getAiAnswersForBatch(questionsWithAnswers, overrideApiKey = null)
     }
 
     const prompt = buildBatchPrompt(questionsWithAnswers);
-    const rawResponseText = await queryAiProvider(prompt, overrideApiKey, true);
+    const rawResponseText = await queryAiProvider(prompt, overrideApiKey, true, 2, batchImages);
 
     const parsed = safeParseJsonResponse(rawResponseText);
     let items = [];

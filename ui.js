@@ -262,6 +262,74 @@ function createAiAssistantUI(uiContainerId, index) {
   return { uiContainer, aiAnswerDisplay, refreshButton, autoSelectButton, copyButton, badge };
 }
 
+// --- Extract visible exhibit / topology images near the active question as Base64 for Vision AI ---
+async function extractQuestionImagesAsBase64(mcqViewElement) {
+  const results = [];
+  try {
+    const appRoot = document.querySelector("app-root");
+    const pageView = appRoot?.shadowRoot?.querySelector("page-view");
+    const roots = [];
+    if (mcqViewElement) {
+      if (mcqViewElement.shadowRoot) roots.push(mcqViewElement.shadowRoot);
+      roots.push(...getShadowRoots(mcqViewElement));
+    }
+    if (pageView) {
+      if (pageView.shadowRoot) roots.push(pageView.shadowRoot);
+      roots.push(...getShadowRoots(pageView));
+    }
+
+    const seenSrc = new Set();
+    const imgEls = [];
+    for (const root of roots) {
+      try {
+        root.querySelectorAll("img").forEach((img) => {
+          if (!img.src || seenSrc.has(img.src)) return;
+          if (img.offsetParent === null) return; // skip hidden tabs (e.g., inactive Topology tabs)
+          const rect = img.getBoundingClientRect();
+          // Skip tiny icons/banners; keep actual exhibit/topology diagrams (>= 120x80)
+          if (rect.width < 120 || rect.height < 80) return;
+          seenSrc.add(img.src);
+          imgEls.push(img);
+        });
+      } catch (_) {}
+    }
+
+    for (const img of imgEls.slice(0, 2)) {
+      let encoded = null;
+      // 1. Try fast local canvas draw (works for same-origin / data URLs)
+      try {
+        if (img.complete && img.naturalWidth > 0) {
+          const maxW = 1024;
+          const scale = img.naturalWidth > maxW ? maxW / img.naturalWidth : 1;
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.round(img.naturalWidth * scale);
+          canvas.height = Math.round(img.naturalHeight * scale);
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+          const b64 = dataUrl.split(",")[1];
+          if (b64) encoded = { mimeType: "image/jpeg", data: b64 };
+        }
+      } catch (_) {}
+
+      // 2. Fallback: fetch via background service worker (bypasses CORS canvas taint)
+      if (!encoded && img.src && img.src.startsWith("http") && typeof chrome !== "undefined" && chrome.runtime) {
+        encoded = await new Promise((resolve) => {
+          chrome.runtime.sendMessage({ action: "proxyFetchImageBase64", url: img.src }, (res) => {
+            if (chrome.runtime.lastError || !res || !res.ok || !res.data) resolve(null);
+            else resolve({ mimeType: res.mimeType || "image/png", data: res.data });
+          });
+        });
+      }
+
+      if (encoded) results.push(encoded);
+    }
+  } catch (err) {
+    console.debug("NetAcad UI: extractQuestionImagesAsBase64 error:", err);
+  }
+  return results;
+}
+
 function zoomOutExtractContext(element, promptText) {
   const codeSnippets = [];
 
@@ -2080,7 +2148,8 @@ async function handleRefreshAction(questionText, answerTexts, apiKey, aiAnswerDi
   const fetchFn = typeof getAiAnswer === "function" ? getAiAnswer : (window.getAiAnswer || globalThis.getAiAnswer);
   const detectTypeFn = typeof detectMcqInputType === "function" ? detectMcqInputType : (window.detectMcqInputType || globalThis.detectMcqInputType);
   const qType = detectTypeFn && mcqViewElement ? detectTypeFn(mcqViewElement) : null;
-  const rawAiResponse = await fetchFn(questionText, answerTexts, apiKey, qType);
+  const images = await extractQuestionImagesAsBase64(mcqViewElement);
+  const rawAiResponse = await fetchFn(questionText, answerTexts, apiKey, qType, images);
 
   if (rawAiResponse && !isErrorMessage(rawAiResponse)) {
     badge.textContent = "Done";
@@ -2229,6 +2298,7 @@ async function processSingleQuestion(mcqViewElement, index, apiKey, preFetchedAi
 const exportsList = {
   getShadowRoots,
   createAiAssistantUI,
+  extractQuestionImagesAsBase64,
   extractQuestionAndAnswers,
   extractMatchingQuestion,
   processAnswerElements,
