@@ -539,11 +539,13 @@ async function runAutonomousLoop() {
         await waitMs(450);
       }
 
-      // Stuck-question guard: if we are still on the exact same question after 2 attempts, break cleanly instead of looping 60x!
+      // Stuck-question guard: if we are still on the exact same question after 2 attempts (e.g. API quota exhausted),
+      // stop cleanly AND disarm the Watchdog so it doesn't endlessly restart and spam 429 errors!
       if (currentQuestionSnippet && currentQuestionSnippet === lastQuestionSnippet) {
         sameQuestionAttempts++;
         if (sameQuestionAttempts >= 2) {
-          console.warn(`NetAcad Auto-Pilot: Stuck on same question after ${sameQuestionAttempts} attempts — exiting quiz loop cleanly.`);
+          console.warn(`NetAcad Auto-Pilot: Stuck on same question after ${sameQuestionAttempts} attempts — exiting quiz loop & stopping watchdog.`);
+          quizFinishedCleanly = true;
           break;
         }
       } else {
