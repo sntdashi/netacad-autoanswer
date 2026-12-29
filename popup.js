@@ -205,10 +205,19 @@ document.addEventListener("DOMContentLoaded", () => {
           .sort()
           .map((id) => ({ value: id, label: id }));
       } else if (provider === "groq") {
+        const scoreGroq = (id) => {
+          if (id.includes("llama-3.3-70b")) return 100;
+          if (id.includes("llama-4")) return 90;
+          if (id.includes("gpt-oss")) return 80;
+          if (id.includes("qwen")) return 70;
+          if (id.includes("deepseek")) return 60;
+          if (id.includes("llama")) return 50;
+          return 10;
+        };
         models = (data.data || [])
           .map((m) => m.id)
-          .filter((id) => !/(whisper|tts|guard)/i.test(id))
-          .sort()
+          .filter((id) => !/(whisper|tts|guard|allam)/i.test(id))
+          .sort((a, b) => scoreGroq(b) - scoreGroq(a) || a.localeCompare(b))
           .map((id) => ({ value: id, label: id }));
       } else if (provider === "anthropic") {
         models = (data.data || [])
